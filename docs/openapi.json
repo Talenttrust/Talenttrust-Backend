@@ -60,10 +60,6 @@
     {
       "name": "Disputes",
       "description": "Admin dispute queue. Requires the ADMIN_READ_TOKEN bearer token or a scoped API key with the admin:read scope."
-    },
-    {
-      "name": "Disputes",
-      "description": "Admin dispute queue. Requires the ADMIN_READ_TOKEN bearer token."
     }
   ],
   "paths": {
@@ -140,6 +136,21 @@
           },
           "422": {
             "$ref": "#/components/responses/IdempotencyKeyReused"
+          },
+          "429": {
+            "description": "Rate limited (tx policy, RATE_LIMIT_TX_PER_MIN) — see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "500": {
             "description": "Unexpected error (internal_error)",
@@ -696,20 +707,7 @@
             "description": "Updated subscription"
           },
           "400": {
-            "$ref": "#/components/responses/InvalidIdempotencyKey",
-            "description": "Invalid update",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
           },
           "401": {
             "description": "Unauthorized",
@@ -1439,20 +1437,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidIdempotencyKey",
-            "description": "Invalid template",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
           },
           "403": {
             "description": "Not the owner",
@@ -1669,6 +1654,163 @@
                     "nextCursor": {
                       "type": "integer",
                       "description": "Absent on the last page"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid id, limit or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Contract not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/contracts/{id}/timeline": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Get the merged API and on-chain event timeline for a contract",
+        "description": "Returns items in chronological order. Linked contracts include indexed chain events; unlinked contracts include API audit items only. Dispute reasons are never included. The opaque HMAC-signed cursor is scoped to the contract.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Contract ID (positive integer)",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,15}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Opaque cursor from page.nextCursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chronological contract timeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "page"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "source",
+                          "type",
+                          "at",
+                          "payload"
+                        ],
+                        "properties": {
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "api",
+                              "chain"
+                            ]
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "payload": {
+                            "type": "object",
+                            "description": "Allowlisted event fields; dispute reasons are omitted"
+                          }
+                        }
+                      }
+                    },
+                    "page": {
+                      "type": "object",
+                      "required": [
+                        "limit",
+                        "nextCursor",
+                        "hasMore"
+                      ],
+                      "properties": {
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        }
+                      }
                     }
                   }
                 }
@@ -2885,6 +3027,21 @@
           "422": {
             "$ref": "#/components/responses/IdempotencyKeyReused"
           },
+          "429": {
+            "description": "Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected error (internal_error)",
             "content": {
@@ -3785,14 +3942,6 @@
               "type": "string"
             },
             "description": "Pagination cursor"
-          },
-          {
-            "name": "type",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "Filter by event type"
           }
         ],
         "responses": {
@@ -4435,6 +4584,21 @@
           "422": {
             "$ref": "#/components/responses/IdempotencyKeyReused"
           },
+          "429": {
+            "description": "Rate limited (tx policy, RATE_LIMIT_TX_PER_MIN) — see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected error (internal_error)",
             "content": {
@@ -4605,15 +4769,6 @@
             }
           },
           {
-            "name": "If-None-Match",
-            "in": "header",
-            "required": false,
-            "description": "Entity tag(s) from a previous response; returns 304 Not Modified when current",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "q",
             "in": "query",
             "required": false,
@@ -4622,6 +4777,15 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 64
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Entity tag(s) from a previous response; returns 304 Not Modified when current",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -5119,20 +5283,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidIdempotencyKey",
-            "description": "Empty patch, invalid contract id, or invalid milestones",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
           },
           "401": {
             "description": "Missing or invalid bearer token.",
@@ -5183,20 +5334,7 @@
             "$ref": "#/components/responses/MethodNotAllowed"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotencyConflict",
-            "description": "Contract is funded or no longer editable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/IdempotencyConflict"
           },
           "412": {
             "description": "Precondition Failed - If-Match does not match the current ETag",
@@ -5321,20 +5459,7 @@
             "description": "Contract withdrawn"
           },
           "400": {
-            "$ref": "#/components/responses/InvalidIdempotencyKey",
-            "description": "Invalid contract id",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
           },
           "401": {
             "description": "Missing or invalid bearer token.",
@@ -5385,20 +5510,7 @@
             "$ref": "#/components/responses/MethodNotAllowed"
           },
           "409": {
-            "$ref": "#/components/responses/IdempotencyConflict",
-            "description": "Contract is funded or no longer withdrawable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              },
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
+            "$ref": "#/components/responses/IdempotencyConflict"
           },
           "412": {
             "description": "Precondition Failed - If-Match does not match the current ETag",
@@ -6112,6 +6224,21 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited (rate_limited) — see Retry-After and RateLimit-* headers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -6350,6 +6477,21 @@
           },
           "428": {
             "description": "Precondition Required - If-Match missing while REQUIRE_IF_MATCH=true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (rate_limited) — see Retry-After and RateLimit-* headers",
             "content": {
               "application/json": {
                 "schema": {
@@ -6620,6 +6762,21 @@
               }
             }
           },
+          "429": {
+            "description": "Rate limited (rate_limited) — see Retry-After and RateLimit-* headers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Internal error",
             "content": {
@@ -6801,6 +6958,21 @@
           },
           "428": {
             "description": "Precondition Required - If-Match missing while REQUIRE_IF_MATCH=true",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limited (rate_limited) — see Retry-After and RateLimit-* headers",
             "content": {
               "application/json": {
                 "schema": {
@@ -7540,14 +7712,6 @@
               "minimum": 1
             },
             "description": "Rolling lookback window in days (positive integer); mutually exclusive with since"
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            },
-            "description": "page.nextCursor from the previous page (same sort)"
           }
         ],
         "responses": {
@@ -7751,6 +7915,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -8614,14 +8783,14 @@
           "lastError": {
             "type": "string"
           },
-          "redeliveryOf": {
-            "type": "string",
-            "description": "Original delivery id for manual redeliveries"
-          },
           "nextAttemptAt": {
             "type": "string",
             "format": "date-time",
             "nullable": true
+          },
+          "redeliveryOf": {
+            "type": "string",
+            "description": "Original delivery id for manual redeliveries"
           },
           "createdAt": {
             "type": "string",

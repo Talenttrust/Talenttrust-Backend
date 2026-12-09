@@ -152,6 +152,9 @@ describe('structured request logging', () => {
     expect(accessLog.requestId).toBe(testRequestId);
     // Verify field order is maintained and no sensitive fields are added
     expect(Object.keys(accessLog)).toEqual([
+      'ts',
+      'level',
+      'msg',
       'method',
       'path',
       'status',

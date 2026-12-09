@@ -236,6 +236,13 @@ export function parseFilters(q: Request['query']): QueryFilters {
   if (typeof q.createdBefore === 'string') f.createdBefore = q.createdBefore;
   if (q.linked === 'true') f.linked = true;
   else if (q.linked === 'false') f.linked = false;
+  if (q.q !== undefined) {
+    const term = typeof q.q === 'string' ? q.q.trim() : '';
+    if (term.length < 1 || term.length > 64) {
+      throw new HttpError(400, 'invalid_query', 'q must be 1-64 characters after trimming');
+    }
+    f.q = term;
+  }
   return f;
 }
 

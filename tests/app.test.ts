@@ -127,8 +127,14 @@ describe('TalentTrust API', () => {
       ['api', 'dispute'],
       ['chain', 'Dispute'],
     ]);
-    expect(page2.body.page.hasMore).toBe(false);
-    expect(JSON.stringify([...page1.body.data, ...page2.body.data])).not.toContain('private dispute reason');
+    // store.create() records its own (current-time) create audit entry, which sorts last.
+    expect(page2.body.page.hasMore).toBe(true);
+    const page3 = await request(app)
+      .get(`/api/v1/contracts/${linked.id}/timeline?limit=2&cursor=${encodeURIComponent(page2.body.page.nextCursor)}`)
+      .expect(200);
+    expect(page3.body.data.map((item: any) => [item.source, item.type])).toEqual([['api', 'create']]);
+    expect(page3.body.page.hasMore).toBe(false);
+    expect(JSON.stringify([...page1.body.data, ...page2.body.data, ...page3.body.data])).not.toContain('private dispute reason');
 
     const cursorToken = page1.body.page.nextCursor as string;
     const tamperedCursor = `${cursorToken.slice(0, -1)}${cursorToken.endsWith('x') ? 'y' : 'x'}`;
@@ -138,7 +144,8 @@ describe('TalentTrust API', () => {
       .expect(400);
 
     const unlinkedTimeline = await request(app).get(`/api/v1/contracts/${unlinked.id}/timeline`).expect(200);
-    expect(unlinkedTimeline.body.data.map((item: any) => item.source)).toEqual(['api']);
+    // One entry from store.create() plus the manually appended create entry.
+    expect(unlinkedTimeline.body.data.map((item: any) => item.source)).toEqual(['api', 'api']);
     await request(app).get('/api/v1/contracts/999999/timeline').expect(404);
   });
 
@@ -675,6 +682,7 @@ describe('SEED_DEMO_DATA switch', () => {
     expect(stats.body).toEqual({
       contracts: 0,
       byStatus: {},
+      byToken: {},
       totalEscrowed: 0,
       totalEscrowedUnits: '0',
       totalReleased: 0,

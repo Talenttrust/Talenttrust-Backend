@@ -91,6 +91,9 @@ const auditDetailFields: Record<AuditAction, readonly string[]> = {
   resolve: ['freelancerBps', 'toFreelancer', 'toClient', 'toFreelancerUnits', 'toClientUnits'],
   cancel: [],
   rate: ['rating'],
+  edit: ['revision'],
+  extend_deadline: ['newDeadline'],
+  withdraw: [],
 };
 
 function safeFields(source: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
