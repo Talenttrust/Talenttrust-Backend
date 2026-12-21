@@ -276,3 +276,102 @@ describe('store snapshot persistence', () => {
     expect(() => parseSnapshotIntervalMs('abc')).toThrow(/Invalid STORE_SNAPSHOT_INTERVAL_MS/);
   });
 });
+
+describe('restoreStore snapshot validation', () => {
+  function baseSnapshot() {
+    const store = new EscrowStore();
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  function snapshotWithOneContract() {
+    const store = new EscrowStore();
+    store.create({
+      title: 'Validation test',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 1000 }],
+    });
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  function snapshotWithOneTemplate() {
+    const store = new EscrowStore();
+    store.createTemplate({
+      owner: CLIENT_A,
+      name: 'T1',
+      mode: 'fixed',
+      milestones: [{ title: 'M1', amount: 500 }],
+    });
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  it('rejects an unknown contract status with a Corrupt snapshot error', () => {
+    const snap = snapshotWithOneContract();
+    (snap.contracts[0] as unknown as Record<string, unknown>).status = 'Pending';
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*status/i);
+  });
+
+  it('rejects an unknown template mode with a Corrupt snapshot error', () => {
+    const snap = snapshotWithOneTemplate();
+    (snap.templates[0] as unknown as Record<string, unknown>).mode = 'hybrid';
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*mode/i);
+  });
+
+  it('rejects a snapshot where counters.nextId is not greater than every contract id', () => {
+    const snap = snapshotWithOneContract();
+    // contract id is 1; nextId must be > 1, so set it equal to trigger the error
+    snap.counters.nextId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextId/i);
+  });
+
+  it('rejects a snapshot where counters.nextReviewId is not greater than every review id', () => {
+    // Build a snapshot that has a review
+    const store = new EscrowStore();
+    const c = store.create({
+      title: 'R',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 1000 }],
+    });
+    store.deposit(c.id, 1000);
+    store.release(c.id, 0);
+    store.createReview(c.id, { reviewer: CLIENT_A, rating: 5 });
+    const snap = JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+    // review id is 1; set nextReviewId equal to 1 to trigger the error
+    snap.counters.nextReviewId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextReviewId/i);
+  });
+
+  it('rejects a snapshot where counters.nextTemplateId is not greater than every template id', () => {
+    const snap = snapshotWithOneTemplate();
+    // template id is 1; nextTemplateId must be > 1
+    snap.counters.nextTemplateId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextTemplateId/i);
+  });
+
+  it('rejects a snapshot with duplicate contract ids', () => {
+    const snap = snapshotWithOneContract();
+    // duplicate the single contract to create a collision
+    snap.contracts.push({ ...snap.contracts[0] });
+    snap.counters.nextId = 10; // ensure counter is valid
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*duplicate contract id/i);
+  });
+
+  it('rejects a snapshot with duplicate template ids', () => {
+    const snap = snapshotWithOneTemplate();
+    snap.templates.push({ ...snap.templates[0] });
+    snap.counters.nextTemplateId = 10;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*duplicate template id/i);
+  });
+
+  it('a snapshot produced by serializeStore still round-trips successfully', () => {
+    const source = buildPopulatedStore();
+    const snap = JSON.parse(JSON.stringify(serializeStore(source)));
+    const restored = new EscrowStore();
+    expect(() => restoreStore(restored, snap)).not.toThrow();
+    expect(restored.list()).toEqual(source.list());
+    expect(restored.audit.verify().valid).toBe(true);
+  });
+});
