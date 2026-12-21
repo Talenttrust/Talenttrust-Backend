@@ -1,3 +1,4 @@
+import { config, NETWORK_PASSPHRASES } from '../src/config';
 import { envInt } from '../src/config';
 
 const NUMERIC_ENV_VARS = [
@@ -166,5 +167,42 @@ describe('config numeric environment variables', () => {
     expect(() => loadConfigWithEnv({ [name]: 'not-a-number' })).toThrow(`Invalid ${name}: "not-a-number"`);
     expect(() => loadConfigWithEnv({ [name]: '-5' })).toThrow(`Invalid ${name}: "-5"`);
     expect(() => loadConfigWithEnv({ [name]: '3.14' })).toThrow(`Invalid ${name}: "3.14"`);
+  });
+
+  describe('config network and contract validation', () => {
+    it('throws for unknown STELLAR_NETWORK without passphrase', () => {
+      const cfg = loadConfigWithEnv({ STELLAR_NETWORK: 'pubnet' });
+      expect(() => cfg.networkPassphrase).toThrow(
+        'Invalid STELLAR_NETWORK: "pubnet". Must be one of: mainnet, public, testnet, futurenet, local. Set STELLAR_NETWORK_PASSPHRASE to use a custom passphrase.',
+      );
+    });
+
+    it('uses default testnet configuration when STELLAR_NETWORK is unset', () => {
+      const cfg = loadConfigWithEnv({});
+      expect(cfg.network).toBe('testnet');
+      expect(cfg.networkPassphrase).toBe(NETWORK_PASSPHRASES.testnet);
+    });
+
+    it('uses custom passphrase when STELLAR_NETWORK_PASSPHRASE is set', () => {
+      const cfg = loadConfigWithEnv({ STELLAR_NETWORK: 'pubnet', STELLAR_NETWORK_PASSPHRASE: 'Custom passphrase' });
+      expect(cfg.networkPassphrase).toBe('Custom passphrase');
+    });
+
+    it('validates ESCROW_CONTRACT_ID and throws on malformed value', () => {
+      const cfg = loadConfigWithEnv({ ESCROW_CONTRACT_ID: 'invalid-contract-id' });
+      expect(() => cfg.contractId).toThrow(
+        'Invalid ESCROW_CONTRACT_ID: "invalid-contract-id". Must be a valid Stellar contract ID (starts with CC).',
+      );
+    });
+
+    it('uses default ESCROW_CONTRACT_ID when not set', () => {
+      const cfg = loadConfigWithEnv({});
+      expect(cfg.contractId).toBe('CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W');
+    });
+
+    it('accepts valid ESCROW_CONTRACT_ID', () => {
+      const cfg = loadConfigWithEnv({ ESCROW_CONTRACT_ID: 'CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W' });
+      expect(cfg.contractId).toBe('CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W');
+    });
   });
 });
