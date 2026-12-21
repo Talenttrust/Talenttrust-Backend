@@ -1278,8 +1278,10 @@ export class EscrowStore {
 
   /**
    * Reconcile parity for all linked contracts with bounded concurrency and a
-   * time budget. A chain failure for one contract is recorded and does not
-   * abort the run. Emits `contract.drift_detected` for each drifted contract.
+   * time budget. Least recently verified contracts are checked first so
+   * consecutive budget-limited runs cover the whole set. A chain failure for
+   * one contract is recorded and does not abort the run. Emits
+   * `contract.drift_detected` for each drifted contract.
    */
   async reconcileParity(
     chainReader: import('./chain').ChainReader,
@@ -1289,6 +1291,7 @@ export class EscrowStore {
     inSync: number;
     drifted: number;
     unreachable: number;
+    skipped: number;
     driftedContractIds: number[];
     timedOut: boolean;
   }> {
@@ -1296,9 +1299,20 @@ export class EscrowStore {
     const timeBudgetMs = Math.max(0, Math.floor(options.timeBudgetMs ?? 25_000));
     const deadline = Date.now() + timeBudgetMs;
 
+    const lastVerifiedMs = (c: InternalContract): number => {
+      const raw = c.chain?.lastVerifiedAt;
+      if (!raw) return Number.NEGATIVE_INFINITY;
+      const ms = Date.parse(raw);
+      return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+    };
     const linked = Array.from(this.contracts.values())
       .filter((c) => !!c.chain)
-      .sort((a, b) => a.id - b.id);
+      .sort((a, b) => {
+        const aVerified = lastVerifiedMs(a);
+        const bVerified = lastVerifiedMs(b);
+        if (aVerified !== bVerified) return aVerified < bVerified ? -1 : 1;
+        return a.id - b.id;
+      });
 
     let inSync = 0;
     let drifted = 0;
@@ -1354,20 +1368,22 @@ export class EscrowStore {
           timedOut = true;
           return;
         }
+        if (cursor >= linked.length) return;
         const index = cursor++;
-        if (index >= linked.length) return;
         await processContract(linked[index]);
       }
     });
 
     await Promise.all(workers);
-    if (cursor < linked.length) timedOut = true;
+    const skipped = linked.length - cursor;
+    if (skipped > 0) timedOut = true;
 
     return {
       checked: inSync + drifted + unreachable,
       inSync,
       drifted,
       unreachable,
+      skipped,
       driftedContractIds,
       timedOut,
     };

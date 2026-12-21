@@ -1148,9 +1148,9 @@ export function createApp(
 
   const reconcileParity = wrap(async (req) => {
     requireCronSecret(req);
-    const budgetRaw = Number(process.env.PARITY_RECONCILE_TIME_BUDGET_MS);
-    const timeBudgetMs = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : 25_000;
-    const result = await store.reconcileParity(chainReader, { concurrency: 5, timeBudgetMs });
+    const timeBudgetMs = envInt('PARITY_RECONCILE_TIME_BUDGET_MS', { default: 25_000 });
+    const concurrency = envInt('PARITY_RECONCILE_CONCURRENCY', { default: 5 });
+    const result = await store.reconcileParity(chainReader, { concurrency, timeBudgetMs });
     escrowParityDriftContracts.set({}, result.drifted);
     escrowParityLastRunTimestampSeconds.set({}, Math.floor(Date.now() / 1000));
     return result;
