@@ -12,7 +12,7 @@ function addCompletedRatedJob(store: EscrowStore, client: string, freelancer: st
 describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () => {
   it('ranks B (20 jobs avg 4.8) above A (1 job, 5★) by score, and A above B by average', async () => {
     const store = new EscrowStore({ priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     // Baseline freelancer C to anchor global mean around typical ratings
     for (let i = 0; i < 9; i++) {
@@ -61,7 +61,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('tracks rating histogram, lastRatedAt, and preserves existing reputation fields', async () => {
     const store = new EscrowStore();
-    const app = createApp(store);
+    const app = createApp({ store });
 
     addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 5);
     addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 4);
@@ -87,7 +87,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('returns rank: null and m = 3 score when no ratings exist globally, and rank for rated addresses', async () => {
     const emptyStore = new EscrowStore();
-    const emptyApp = createApp(emptyStore);
+    const emptyApp = createApp({ store: emptyStore });
 
     // With no ratings globally, m = 3 -> score = (C * 3 + 0) / (C + 0) = 3
     const emptyUnrated = await request(emptyApp).get('/api/v1/reputation/GUNRATED').expect(200);
@@ -103,7 +103,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     });
 
     const store = new EscrowStore().seed();
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const unrated = await request(app)
       .get('/api/v1/reputation/GFREELANCERDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
@@ -129,7 +129,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('filters by minCompleted, orders ties deterministically, and paginates without duplicates', async () => {
     const store = new EscrowStore({ priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     // Create ties on score/average:
     // F_Z and F_A both have 2 jobs with 5★ -> tied on score and completed, broken by address asc (F_A before F_Z)
@@ -196,7 +196,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('invalidates cached leaderboard immediately when a new rating is recorded', async () => {
     const store = new EscrowStore({ priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     addCompletedRatedJob(store, 'GC', 'GF_1', 3);
     addCompletedRatedJob(store, 'GC', 'GF_2', 4);
@@ -232,7 +232,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('rejects invalid leaderboard query parameters', async () => {
     const store = new EscrowStore().seed();
-    const app = createApp(store);
+    const app = createApp({ store });
 
     await request(app).get('/api/v1/reputation?sort=invalid').expect(400);
     await request(app).get('/api/v1/reputation?limit=0').expect(400);
@@ -246,7 +246,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const store = new EscrowStore();
     addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_REVIEWS', 5);
     addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_REVIEWS', 4);
-    const app = createApp(store);
+    const app = createApp({ store });
 
     for (const limit of ['abc', '0', '101', '1.5']) {
       const response = await request(app).get(`/api/v1/reputation/GFREELANCER_REVIEWS/reviews?limit=${limit}`).expect(400);
@@ -276,7 +276,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
   it('filters leaderboard by since and windowDays without affecting lifetime rankings', async () => {
     let now = new Date('2026-01-01T00:00:00.000Z');
     const store = new EscrowStore({ clock: () => now, priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     // Old reviews (2026-01-01): GF_OLD dominates lifetime with five 5★ jobs; GF_RECENT has one 2★ job
     for (let i = 0; i < 5; i++) {
@@ -352,7 +352,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
   it('binds pagination cursors to the time window and rejects cross-window cursors', async () => {
     let now = new Date('2026-01-01T00:00:00.000Z');
     const store = new EscrowStore({ clock: () => now, priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     addCompletedRatedJob(store, 'GC', 'GF_A', 5);
     now = new Date('2026-02-01T00:00:00.000Z');
@@ -398,7 +398,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
   it('caches windowed leaderboards per window key and invalidates on new ratings', async () => {
     const now = new Date('2026-02-10T00:00:00.000Z');
     const store = new EscrowStore({ clock: () => now, priorWeight: 5 });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     addCompletedRatedJob(store, 'GC', 'GF_1', 3);
     addCompletedRatedJob(store, 'GC', 'GF_2', 4);
@@ -426,7 +426,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
   it('rejects malformed, future, or mutually exclusive since/windowDays with 400 invalid_since', async () => {
     const now = new Date('2026-02-10T00:00:00.000Z');
     const store = new EscrowStore({ clock: () => now });
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const badQueries = [
       'since=not-a-date',

@@ -40,7 +40,7 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
   beforeEach(() => {
     store = new EscrowStore();
     fakeChain = new FakeChainReader();
-    app = createApp(store, fakeChain);
+    app = createApp({ store, chainReader: fakeChain });
   });
 
   describe('POST /api/v1/contracts/:id/link', () => {

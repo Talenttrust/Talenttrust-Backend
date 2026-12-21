@@ -403,7 +403,7 @@ describe('webhook management routes', () => {
   afterEach(() => { delete process.env.WEBHOOK_ADMIN_TOKEN; });
 
   it('requires the configured token, returns one-time secrets, and supports CRUD/rotation/history', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const unauth = await request(app).get('/api/v1/webhook-subscriptions');
     expect(unauth.status).toBe(401);
     expect(unauth.headers['cache-control']).toBe('no-store');
@@ -424,7 +424,7 @@ describe('webhook management routes', () => {
   });
 
   it('accepts, returns, updates, clears, and validates subscription filters', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['*'], filter: { parties: ['client-a'] } }).expect(201);
     const id = created.body.id;
     expect(created.body.filter).toEqual({ parties: ['client-a'] });
@@ -440,15 +440,15 @@ describe('webhook management routes', () => {
 
   it('returns 404 when token configuration is unset and rejects malformed requests', async () => {
     delete process.env.WEBHOOK_ADMIN_TOKEN;
-    await request(createApp(new EscrowStore())).get('/api/v1/webhook-subscriptions').expect(404);
+    await request(createApp({ store: new EscrowStore() })).get('/api/v1/webhook-subscriptions').expect(404);
     process.env.WEBHOOK_ADMIN_TOKEN = token;
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'https://127.0.0.1/hook', events: ['*'] }).expect(400);
     await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['unknown.event'] }).expect(400);
   });
 
   it('validates delivery history limit and status query parameters', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['*'] }).expect(201);
     const url = `/api/v1/webhook-subscriptions/${created.body.id}/deliveries`;
     expect((await request(app).get(url).set(auth).expect(200)).body).toEqual({ data: [] });
@@ -473,13 +473,13 @@ describe('webhook management routes', () => {
   });
 
   it('serves a valid OpenAPI 3.0.3 document', async () => {
-    const response = await request(createApp(new EscrowStore())).get('/openapi.json').expect(200);
+    const response = await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200);
     expect(response.body.openapi).toBe('3.0.3');
     expect(response.body.paths['/api/v1/webhook-subscriptions']).toBeDefined();
   });
 
   it('documents the delivery history limit and status query parameters', async () => {
-    const response = await request(createApp(new EscrowStore())).get('/openapi.json').expect(200);
+    const response = await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200);
     const operation = response.body.paths['/api/v1/webhook-subscriptions/{id}/deliveries'].get;
     const limit = operation.parameters.find((parameter: { name: string }) => parameter.name === 'limit');
     expect(limit).toMatchObject({ in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } });
@@ -591,7 +591,7 @@ describe('webhook redelivery', () => {
       try {
         const port = (server.address() as { port: number }).port;
         const store = new EscrowStore();
-        const app = createApp(store);
+        const app = createApp({ store });
         const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: `http://localhost:${port}/hook`, events: ['contract.created'] }).expect(201);
         const id = created.body.id as string;
         store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
@@ -725,7 +725,7 @@ describe('contract.updated and reputation.updated events', () => {
     const seen: string[] = [];
     events.on((value) => seen.push(value.eventType));
     const store = new EscrowStore(events);
-    const app = createApp(store);
+    const app = createApp({ store });
     const created = await request(app).post('/api/v1/contracts').send({ client: 'GCLIENT', freelancer: 'GFREELANCER', milestones: [{ amount: 1 }] }).expect(201);
     seen.length = 0;
     await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GCLIENT', title: 'New title' }).expect(200);

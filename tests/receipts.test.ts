@@ -20,7 +20,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
   beforeEach(() => {
     store = new EscrowStore().seed();
-    app = createApp(store, manager);
+    app = createApp({ store, receiptManager: manager });
   });
 
   describe('Key Rotation Support', () => {
@@ -165,7 +165,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
       const newSecret = newKeypair.secret();
 
       const rotationManager = new ReceiptManager(newSecret, oldSecret);
-      const rotationApp = createApp(store, rotationManager);
+      const rotationApp = createApp({ store, receiptManager: rotationManager });
 
       const res = await request(rotationApp).get('/.well-known/talenttrust-receipts.json').expect(200);
       expect(res.body.keys).toBeDefined();
@@ -356,7 +356,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
       // Create app with key rotation
       const rotationManager = new ReceiptManager(newSecret, oldSecret);
-      const rotationApp = createApp(store, rotationManager);
+      const rotationApp = createApp({ store, receiptManager: rotationManager });
 
       // Issue a receipt with the old key
       const oldManager = new ReceiptManager(oldSecret);
@@ -381,7 +381,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
       // Create app with only current key
       const manager = new ReceiptManager(newSecret);
-      const testApp = createApp(store, manager);
+      const testApp = createApp({ store, receiptManager: manager });
 
       // Issue a receipt with an unknown key
       const unknownManager = new ReceiptManager(unknownKeypair.secret());

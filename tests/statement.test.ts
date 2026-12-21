@@ -521,7 +521,7 @@ describe('Statement JSON endpoint', () => {
 // =============================================================================
 describe('OpenAPI spec', () => {
   it('GET /openapi.json returns a valid 3.0.3 document', async () => {
-    const res = await request(createApp(new EscrowStore()))
+    const res = await request(createApp({ store: new EscrowStore() }))
       .get('/openapi.json');
 
     expect(res.status).toBe(200);
@@ -529,7 +529,7 @@ describe('OpenAPI spec', () => {
   });
 
   it('spec includes paths for both new statement endpoints', async () => {
-    const res = await request(createApp(new EscrowStore()))
+    const res = await request(createApp({ store: new EscrowStore() }))
       .get('/openapi.json');
 
     expect(res.body.paths).toHaveProperty(['/api/v1/parties/{address}/statement.csv']);
@@ -537,14 +537,14 @@ describe('OpenAPI spec', () => {
   });
 
   it('spec includes StatementRow schema in components', async () => {
-    const res = await request(createApp(new EscrowStore()))
+    const res = await request(createApp({ store: new EscrowStore() }))
       .get('/openapi.json');
 
     expect(res.body.components.schemas).toHaveProperty('StatementRow');
   });
 
   it('spec documents the Parties tag', async () => {
-    const res = await request(createApp(new EscrowStore()))
+    const res = await request(createApp({ store: new EscrowStore() }))
       .get('/openapi.json');
 
     const tagNames = (res.body.tags as Array<{ name: string }>).map((t) => t.name);

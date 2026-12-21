@@ -4,7 +4,7 @@ import { EscrowStore } from '../src/store';
 import { AuditStore } from '../src/audit';
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   describe('Audit log', () => {
     it('returns contract history with correct before/after states', async () => {
@@ -76,7 +76,7 @@ describe('TalentTrust API', () => {
 
     it('tampering with entry makes verify return invalid', async () => {
       const store = new EscrowStore();
-      const testApp = createApp(store);
+      const testApp = createApp({ store });
 
       const { body: created } = await request(testApp)
         .post('/api/v1/contracts')
@@ -112,7 +112,7 @@ describe('TalentTrust API', () => {
 
     it('history pagination works', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -269,7 +269,7 @@ describe('TalentTrust API', () => {
 
     it('edit appends an audit entry with changedFields', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -296,7 +296,7 @@ describe('TalentTrust API', () => {
 
     it('failed edit does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -317,7 +317,7 @@ describe('TalentTrust API', () => {
 
     it('extend_deadline appends an audit entry with newDeadline', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -344,7 +344,7 @@ describe('TalentTrust API', () => {
 
     it('failed extend_deadline does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -365,7 +365,7 @@ describe('TalentTrust API', () => {
 
     it('withdraw appends an audit entry and history remains accessible after deletion', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
@@ -395,7 +395,7 @@ describe('TalentTrust API', () => {
 
     it('failed withdraw does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')

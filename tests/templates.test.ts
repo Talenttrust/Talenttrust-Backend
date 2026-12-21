@@ -3,7 +3,7 @@ import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 
 describe('Milestone Templates', () => {
-  const templateApp = createApp(new EscrowStore());
+  const templateApp = createApp({ store: new EscrowStore() });
 
   it('creates a fixed mode template', async () => {
     const res = await request(templateApp)

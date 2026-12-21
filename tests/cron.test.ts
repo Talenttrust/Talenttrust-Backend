@@ -13,7 +13,7 @@ describe('Cron endpoint', () => {
     process.env.CRON_SECRET = 'test-secret';
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).post('/api/cron/index-events');
     expect(response.status).toBe(401);
@@ -25,7 +25,7 @@ describe('Cron endpoint', () => {
     process.env.CRON_SECRET = 'test-secret';
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -40,7 +40,7 @@ describe('Cron endpoint', () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
     (indexer as any).rpc = { getEvents: async () => ({ events: [], cursor: 'cursor-0', latestLedger: 100 }) };
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const lower = await request(app).post('/api/cron/index-events').set('Authorization', 'bearer test-secret');
     expect(lower.status).toBe(200);
@@ -55,7 +55,7 @@ describe('Cron endpoint', () => {
     const indexer = new EventIndexer(eventStore);
     // Fake RPC: tests never reach the network.
     (indexer as any).rpc = { getEvents: async () => ({ events: [], cursor: 'cursor-0', latestLedger: 100 }) };
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -105,7 +105,7 @@ describe('Cron endpoint', () => {
       },
     };
 
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .get('/api/cron/index-events')
@@ -124,7 +124,7 @@ describe('Cron endpoint', () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
     (indexer as any).isRunning = true;
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -138,7 +138,7 @@ describe('Cron endpoint', () => {
     delete process.env.CRON_SECRET;
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -266,7 +266,7 @@ describe('Parity reconciliation cron endpoint', () => {
   it('returns 404 when CRON_SECRET is unset (same as requireCronSecret)', async () => {
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app).post('/api/cron/reconcile-parity');
     expect(res.status).toBe(404);
     expect(res.body.error).toBe('not_found');
@@ -276,7 +276,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.CRON_SECRET = 'reconcile-secret';
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app).post('/api/cron/reconcile-parity');
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('cron_unauthorized');
@@ -286,7 +286,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.CRON_SECRET = 'reconcile-secret';
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app)
       .post('/api/cron/reconcile-parity')
       .set('Authorization', 'Bearer wrong-secret');
@@ -300,7 +300,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
 
     const inSyncId = await createLinkedContract(app, store, chain, 'E_IN_SYNC');
     const driftId = await createLinkedContract(app, store, chain, 'E_DRIFT', {
@@ -361,7 +361,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
 
     const okId = await createLinkedContract(app, store, chain, 'E_OK');
     const badId = await createLinkedContract(app, store, chain, 'E_BAD');
@@ -404,7 +404,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     for (let i = 1; i <= 7; i++) {
       const escrowId = `E_C${i}`;
       await createLinkedContract(app, store, chain, escrowId);
@@ -422,7 +422,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.PARITY_RECONCILE_TIME_BUDGET_MS = '10';
     const chain2 = new ReconcileFakeChainReader();
     const store2 = new EscrowStore();
-    const app2 = createApp(store2, chain2 as any);
+    const app2 = createApp({ store: store2, chainReader: chain2 as any });
     for (let i = 1; i <= 6; i++) {
       const escrowId = `E_T${i}`;
       await createLinkedContract(app2, store2, chain2, escrowId);

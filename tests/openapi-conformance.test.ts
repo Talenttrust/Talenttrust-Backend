@@ -223,7 +223,7 @@ describe('conformance harness', () => {
 
 describe('live responses conform to the spec', () => {
   // Every awaited request below is validated against src/openapi.ts by the harness.
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('documents the system routes', async () => {
     await request(app).get('/').expect(200);

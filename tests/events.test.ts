@@ -14,7 +14,7 @@ describe('Events API', () => {
   it('returns events with pagination', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const symbol = xdr.ScVal.scvSymbol('created');
     const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
@@ -50,7 +50,7 @@ describe('Events API', () => {
   it('filters by escrowId', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -94,7 +94,7 @@ describe('Events API', () => {
   it('filters by type', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -136,7 +136,7 @@ describe('Events API', () => {
   it('paginates with cursor', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     for (let i = 0; i < 10; i++) {
       eventStore.append([
@@ -170,7 +170,7 @@ describe('Events API', () => {
   it('returns 400 invalid_cursor for unknown cursor', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/events?cursor=does-not-exist');
     expect(response.status).toBe(400);
@@ -180,7 +180,7 @@ describe('Events API', () => {
   it('returns 400 invalid_cursor for cursor not in filtered set', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -229,7 +229,7 @@ describe('Events API', () => {
   it('returns 400 invalid_type for unknown event type', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/events?type=NonExistentType');
     expect(response.status).toBe(400);
@@ -239,7 +239,7 @@ describe('Events API', () => {
   it('returns indexer status', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/indexer');
     expect(response.status).toBe(200);
@@ -257,7 +257,7 @@ describe('contract.updated and reputation.updated over HTTP', () => {
     const seen: EscrowEvent[] = [];
     events.on((event) => seen.push(event));
     const store = new EscrowStore(events);
-    return { app: createApp(store), seen };
+    return { app: createApp({ store }), seen };
   };
   const create = async (app: ReturnType<typeof createApp>) =>
     (await request(app).post('/api/v1/contracts').send({ client: 'GCLIENT', freelancer: 'GFREELANCER', milestones: [{ amount: 10 }] }).expect(201)).body;

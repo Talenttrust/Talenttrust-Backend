@@ -861,7 +861,7 @@ describe('GET /chain/events validation', () => {
   it('rejects unknown cursor with 400 invalid_cursor', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const res = await request(app).get('/api/v1/chain/events?cursor=bad-cursor');
     expect(res.status).toBe(400);
@@ -871,7 +871,7 @@ describe('GET /chain/events validation', () => {
   it('rejects unknown event type with 400 invalid_type', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const res = await request(app).get('/api/v1/chain/events?type=InvalidType');
     expect(res.status).toBe(400);
@@ -881,7 +881,7 @@ describe('GET /chain/events validation', () => {
   it('validates valid type and cursor continue to paginate', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const symbol = xdr.ScVal.scvSymbol('created');
     const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));

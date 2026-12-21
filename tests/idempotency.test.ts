@@ -42,7 +42,7 @@ describe('Idempotency-Key', () => {
   let app: App;
   beforeEach(() => {
     store = new EscrowStore();
-    app = createApp(store);
+    app = createApp({ store });
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -151,7 +151,7 @@ describe('Idempotency-Key', () => {
 
   it('returns 409 + Retry-After while the first request is in flight', async () => {
     const gated = new GatedStore();
-    const gatedApp = createApp(store, undefined, { idempotencyStore: gated });
+    const gatedApp = createApp({ store, idempotencyStore: gated });
     const first = create(gatedApp).set('Idempotency-Key', 'k').then((r) => r);
     await gated.entered;
     const dup = await create(gatedApp).set('Idempotency-Key', 'k');
@@ -202,7 +202,7 @@ describe('Idempotency-Key', () => {
   });
 
   it('IDEMPOTENCY_REQUIRED makes the header mandatory on POST only', async () => {
-    const strict = createApp(new EscrowStore(), undefined, { idempotencyRequired: true });
+    const strict = createApp({ store: new EscrowStore(), idempotencyRequired: true });
     const r = await create(strict);
     expect(r.status).toBe(400);
     expect(r.body.error).toBe('idempotency_key_required');
@@ -458,7 +458,7 @@ describe('MemoryIdempotencyStore', () => {
 
 describe('OpenAPI', () => {
   it('documents Idempotency-Key, 409 and 422 on every POST, PATCH, PUT and DELETE', async () => {
-    const spec = (await request(createApp(new EscrowStore())).get('/openapi.json').expect(200)).body;
+    const spec = (await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200)).body;
     expect(spec.openapi).toBe('3.0.3');
     expect(spec.components.parameters.IdempotencyKey.name).toBe('Idempotency-Key');
     const methods = ['post', 'patch', 'put', 'delete'] as const;
