@@ -108,3 +108,28 @@ If `METRICS_HISTOGRAM_BUCKETS` is absent, empty, or fails validation, the
 service silently uses the built-in defaults. A `console.warn` message is
 emitted at startup listing the validation failure reason so operators can
 diagnose misconfiguration without causing a service outage.
+
+## Rate limiting
+
+The HTTP rate limiter uses a pluggable async `RateLimitStore`
+(`src/rateLimit.ts`). By default it uses `MemoryRateLimitStore`, which keeps
+fixed-window counters per process. For multi-instance deployments, inject a
+shared `RedisRateLimitStore` (or another `RateLimitStore` implementation) via
+the `store` option of `RateLimiter` / the `rateLimiter` dependency of
+`createApp`; see `docs/request-limits-implementation.md` for the adapter
+contract.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `RATE_LIMIT_ENABLED` | `true` | Set to `false` to disable all rate limits. |
+| `RATE_LIMIT_DEFAULT_PER_MIN` | `120` | Requests per 60 s window for the default policy. |
+| `RATE_LIMIT_AUTH_PER_MIN` | `20` | Requests per 60 s window for `POST /api/v1/auth/token`. |
+| `RATE_LIMIT_TX_PER_MIN` | `60` | Requests per 60 s window for `/api/v1/tx/build` and `/api/v1/tx/submit`. |
+| `RATE_LIMIT_CHAIN_PER_MIN` | `60` | Requests per 60 s window for chain read routes. |
+
+A limit of `0` disables that policy. Limits must be non-negative integers;
+invalid values fail application startup.
+
+If the configured store throws, requests fail open (are allowed), the first
+error per instance is logged once at `warn` level, and each error increments
+`rate_limit_store_errors_total{policy}` on `/metrics`.
