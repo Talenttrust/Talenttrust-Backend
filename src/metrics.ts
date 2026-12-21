@@ -56,6 +56,13 @@ export class Gauge {
     const key = canonicalKey(this.labelNames, labels);
     this.entries.set(key, { labels: { ...labels }, value });
   }
+  reset(labels?: LabelSet): void {
+    if (labels === undefined) {
+      this.entries.clear();
+      return;
+    }
+    this.entries.delete(canonicalKey(this.labelNames, labels));
+  }
   all(): { labels: LabelSet; value: number }[] {
     return [...this.entries.values()];
   }

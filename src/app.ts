@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import { config, envInt, explorerUrl } from './config';
-import { EscrowStore, HttpError, publicContract, type EscrowContract } from './store';
+import { EscrowStore, HttpError, LIST_STATUSES, publicContract, type EscrowContract } from './store';
 import { openapi, docsHtml, docsCsp } from './openapi';
 import { allowlist, corsOptionsFor, originGuard } from './cors';
 import { methodNotAllowed, optionsHandler } from './methods';
@@ -1228,7 +1228,8 @@ export function createApp(
       return next(new HttpError(401, 'unauthorized', 'Invalid metrics token'));
     }
     const stats = store.stats();
-    for (const [status, count] of Object.entries(stats.byStatus)) escrowContracts.set({ status }, count);
+    escrowContracts.reset();
+    for (const status of LIST_STATUSES) escrowContracts.set({ status }, stats.byStatus[status] ?? 0);
     const indexerState = eventIndexer.getState();
     indexerEventsStored.set({}, indexerState.eventsStored);
     indexerLagLedgers.set({}, indexerState.lagLedgers);
@@ -1237,14 +1238,11 @@ export function createApp(
     }
     processStartTime.set({}, Math.floor(startedAt / 1000));
     processResidentMemory.set({}, process.memoryUsage().rss);
-    if (Object.keys(stats.byToken).length === 0) {
-      escrowValueEscrowed.set({ token: 'none' }, 0);
-      escrowValueReleased.set({ token: 'none' }, 0);
-    } else {
-      for (const [t, tokenStats] of Object.entries(stats.byToken)) {
-        escrowValueEscrowed.set({ token: t }, Number(BigInt(tokenStats.totalEscrowedUnits)));
-        escrowValueReleased.set({ token: t }, Number(BigInt(tokenStats.totalReleasedUnits)));
-      }
+    escrowValueEscrowed.reset();
+    escrowValueReleased.reset();
+    for (const [t, tokenStats] of Object.entries(stats.byToken)) {
+      escrowValueEscrowed.set({ token: t }, Number(BigInt(tokenStats.totalEscrowedUnits)));
+      escrowValueReleased.set({ token: t }, Number(BigInt(tokenStats.totalReleasedUnits)));
     }
     processUptime.set({}, process.uptime());
     nodejsHeapUsed.set({}, process.memoryUsage().heapUsed);
