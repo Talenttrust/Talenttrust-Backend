@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
+import type { ChainReader, ChainReaderResult, OnChainEscrow } from '../src/chain';
 
 describe('TalentTrust API', () => {
   const app = createApp(new EscrowStore());
@@ -187,6 +188,54 @@ describe('TalentTrust API', () => {
           process.env.REQUIRE_IF_MATCH = originalEnv;
         }
       }
+    });
+
+    it('GET /parity does not invalidate If-Match for a subsequent deposit', async () => {
+      const escrow: OnChainEscrow = {
+        client: 'GCLIENT_PARITY',
+        freelancer: 'GFREE_PARITY',
+        token: 'XLM',
+        totalAmount: '500',
+        fundedAmount: '0',
+        releasedAmount: '0',
+        status: 'Created',
+        milestones: [{ index: 0, amount: '500', released: false }],
+        reputationIssued: false,
+      };
+      const chainReader: ChainReader = {
+        async getContract(escrowId: string): Promise<ChainReaderResult | null> {
+          if (escrowId !== 'ESCROW-ETAG-1') return null;
+          return { contract: escrow, latestLedger: 12345 };
+        },
+      };
+      const parityApp = createApp(new EscrowStore(), chainReader);
+
+      const created = await request(parityApp)
+        .post('/api/v1/contracts')
+        .send({ client: 'GCLIENT_PARITY', freelancer: 'GFREE_PARITY', token: 'XLM', milestones: [{ amount: 500 }] })
+        .expect(201);
+      const contractId = created.body.id;
+
+      await request(parityApp)
+        .post(`/api/v1/contracts/${contractId}/link`)
+        .send({ escrowId: 'ESCROW-ETAG-1' })
+        .expect(200);
+
+      const before = await request(parityApp).get(`/api/v1/contracts/${contractId}`).expect(200);
+      const etagBefore = before.header.etag;
+
+      await request(parityApp).get(`/api/v1/contracts/${contractId}/parity`).expect(200);
+
+      // ETag is unchanged and deposit with the old If-Match succeeds
+      const after = await request(parityApp).get(`/api/v1/contracts/${contractId}`).expect(200);
+      expect(after.header.etag).toBe(etagBefore);
+
+      const dep = await request(parityApp)
+        .post(`/api/v1/contracts/${contractId}/deposit`)
+        .set('If-Match', etagBefore)
+        .send({ amount: 500 });
+      expect(dep.status).toBe(200);
+      expect(dep.body.version).toBe(before.body.version + 1);
     });
   });
 });

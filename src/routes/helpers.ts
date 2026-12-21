@@ -96,12 +96,25 @@ export function parseFields(req: Request) {
 
 // --- ETag caching and If-Match optimistic concurrency ---
 
-/** Strong entity tag for a contract: `"<id>-<version>"`. */
+/**
+ * Strong entity tag for a contract: `"<id>-<version>"`.
+ *
+ * Deliberately excludes `chain.status` and `chain.lastVerifiedAt` (observational
+ * parity metadata): read-only parity checks (`GET /contracts/:id/parity`) and
+ * background reconciliation must not invalidate a client's `If-Match` tag when
+ * contract terms and state have not changed.
+ */
 export function getContractEtag(contract: { id: number; version: number }): string {
   return `"${contract.id}-${contract.version}"`;
 }
 
-/** List entity tag: hash of every listed (id, version) pair plus the query string. */
+/**
+ * List entity tag: hash of every listed (id, version) pair plus the query string.
+ *
+ * Changes whenever any listed contract's `version` changes (on any contract state
+ * or term mutation) or the query string changes; observational parity checks do
+ * not bump `version` and therefore do not churn list ETags.
+ */
 export function getContractsListEtag(contracts: Array<{ id: number; version: number }>, queryString = ''): string {
   const pairs = contracts.map((c) => `${c.id}:${c.version}`).join(',');
   return `"${createHash('sha1').update(`${pairs}?${queryString}`).digest('hex')}"`;

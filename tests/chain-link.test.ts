@@ -516,6 +516,64 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(res.status).toBe(503);
       expect(res.body.error).toBe('chain_unavailable');
     });
+
+    it('leaves version and updatedAt unchanged while updating chain.lastVerifiedAt and chain.status, and preserves If-Match', async () => {
+      let now = new Date('2026-01-01T00:00:00.000Z');
+      const timedStore = new EscrowStore(() => now);
+      const timedApp = createApp(timedStore, fakeChain);
+
+      const c = timedStore.create({
+        client: 'GA',
+        freelancer: 'GB',
+        token: DEFAULT_TOKEN,
+        milestones: [{ amount: 500 }],
+      });
+      fakeChain.escrows.set('P_NO_BUMP', {
+        client: 'GA',
+        freelancer: 'GB',
+        token: DEFAULT_TOKEN,
+        totalAmount: '500',
+        fundedAmount: '0',
+        releasedAmount: '0',
+        status: 'Created',
+        milestones: [{ index: 0, amount: '500', released: false }],
+        reputationIssued: false,
+      });
+
+      const linked = await request(timedApp)
+        .post(`/api/v1/contracts/${c.id}/link`)
+        .send({ escrowId: 'P_NO_BUMP' })
+        .expect(200);
+      const beforeGet = await request(timedApp).get(`/api/v1/contracts/${c.id}`).expect(200);
+      const etagBefore = beforeGet.header.etag;
+      const versionBefore = linked.body.version;
+      const updatedAtBefore = linked.body.updatedAt;
+      const lastVerifiedBefore = linked.body.chain.lastVerifiedAt;
+
+      // Advance clock and introduce on-chain drift so chain.status and chain.lastVerifiedAt both change
+      now = new Date('2026-01-01T01:00:00.000Z');
+      fakeChain.escrows.get('P_NO_BUMP')!.status = 'Funded';
+
+      const parityRes = await request(timedApp).get(`/api/v1/contracts/${c.id}/parity`).expect(200);
+      expect(parityRes.body.status).toBe('drift');
+      expect(parityRes.body.checkedAt).toBe(now.toISOString());
+
+      const afterGet = await request(timedApp).get(`/api/v1/contracts/${c.id}`).expect(200);
+      expect(afterGet.body.version).toBe(versionBefore);
+      expect(afterGet.body.updatedAt).toBe(updatedAtBefore);
+      expect(afterGet.header.etag).toBe(etagBefore);
+      expect(afterGet.body.chain.status).toBe('drift');
+      expect(afterGet.body.chain.lastVerifiedAt).toBe(now.toISOString());
+      expect(afterGet.body.chain.lastVerifiedAt).not.toBe(lastVerifiedBefore);
+
+      // Deposit using the ETag taken before GET /parity succeeds
+      const depositRes = await request(timedApp)
+        .post(`/api/v1/contracts/${c.id}/deposit`)
+        .set('If-Match', etagBefore)
+        .send({ amount: 500 });
+      expect(depositRes.status).toBe(200);
+      expect(depositRes.body.version).toBe(versionBefore + 1);
+    });
   });
 
   describe('GET /api/v1/contracts?linked=true|false', () => {
@@ -713,6 +771,9 @@ describe('EscrowStore.reconcileParity', () => {
       if (evt.eventType === 'contract.drift_detected') driftEvents.push(evt);
     });
 
+    const inSyncBefore = store.get(inSync.id);
+    const driftedBefore = store.get(drifted.id);
+
     const result = await store.reconcileParity(fakeChain, { concurrency: 5, timeBudgetMs: 1000 });
     expect(result.checked).toBe(3);
     expect(result.inSync).toBe(1);
@@ -722,6 +783,13 @@ describe('EscrowStore.reconcileParity', () => {
     expect(result.timedOut).toBe(false);
     expect(driftEvents).toHaveLength(1);
     expect(driftEvents[0].data.contractId).toBe(drifted.id);
+
+    // reconcileParity must not bump version or updatedAt on checked contracts
+    expect(store.get(inSync.id).version).toBe(inSyncBefore.version);
+    expect(store.get(inSync.id).updatedAt).toBe(inSyncBefore.updatedAt);
+    expect(store.get(drifted.id).version).toBe(driftedBefore.version);
+    expect(store.get(drifted.id).updatedAt).toBe(driftedBefore.updatedAt);
+    expect(store.get(drifted.id).chain?.status).toBe('drift');
   });
 
   it('enforces concurrency and time budget options', async () => {
