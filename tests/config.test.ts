@@ -13,6 +13,10 @@ const NUMERIC_ENV_VARS = [
   'HEALTH_CHECK_TIMEOUT_MS',
   'HEALTH_CACHE_MS',
   'TX_CACHE_MAX',
+  'TX_WAIT_TIMEOUT_MS',
+  'TX_POLL_INTERVAL_MS',
+  'TX_MAX_CONCURRENT_WAITS',
+  'TX_RETRY_AFTER_SECONDS',
 ] as const;
 
 const POSITIVE_ONLY_VARS = [
@@ -25,6 +29,10 @@ const POSITIVE_ONLY_VARS = [
   'HEALTH_CHECK_TIMEOUT_MS',
   'HEALTH_CACHE_MS',
   'TX_CACHE_MAX',
+  'TX_WAIT_TIMEOUT_MS',
+  'TX_POLL_INTERVAL_MS',
+  'TX_MAX_CONCURRENT_WAITS',
+  'TX_RETRY_AFTER_SECONDS',
 ] as const;
 
 const ALLOW_ZERO_VARS = [
@@ -116,6 +124,10 @@ describe('config numeric environment variables', () => {
     expect(cfg.healthCheckTimeoutMs).toBe(2000);
     expect(cfg.healthCacheMs).toBe(10000);
     expect(cfg.txCacheMax).toBe(200);
+    expect(cfg.txWaitTimeoutMs).toBe(20_000);
+    expect(cfg.txPollIntervalMs).toBe(1_000);
+    expect(cfg.txMaxConcurrentWaits).toBe(25);
+    expect(cfg.txRetryAfterSeconds).toBe(5);
   });
 
   it('parses valid values for every numeric env var', () => {
@@ -132,6 +144,10 @@ describe('config numeric environment variables', () => {
       HEALTH_CHECK_TIMEOUT_MS: '1500',
       HEALTH_CACHE_MS: '8000',
       TX_CACHE_MAX: '500',
+      TX_WAIT_TIMEOUT_MS: '45000',
+      TX_POLL_INTERVAL_MS: '250',
+      TX_MAX_CONCURRENT_WAITS: '60',
+      TX_RETRY_AFTER_SECONDS: '12',
     });
     expect(cfg.txTimeoutSeconds).toBe(600);
     expect(cfg.disputeSlaHours).toBe(48);
@@ -145,6 +161,10 @@ describe('config numeric environment variables', () => {
     expect(cfg.healthCheckTimeoutMs).toBe(1500);
     expect(cfg.healthCacheMs).toBe(8000);
     expect(cfg.txCacheMax).toBe(500);
+    expect(cfg.txWaitTimeoutMs).toBe(45_000);
+    expect(cfg.txPollIntervalMs).toBe(250);
+    expect(cfg.txMaxConcurrentWaits).toBe(60);
+    expect(cfg.txRetryAfterSeconds).toBe(12);
   });
 
   it('accepts zero for allowZero env vars', () => {
