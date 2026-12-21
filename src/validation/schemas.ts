@@ -1,4 +1,18 @@
 import { z } from 'zod';
+import { StrKey } from '@stellar/stellar-sdk';
+
+export const STELLAR_PUBLIC_KEY_RE = /^G[A-Z2-7]{55}$/;
+export const STELLAR_TOKEN_RE = /^(?:XLM|C[A-Z2-7]{55})$/;
+
+export const StellarPublicKey = z
+  .string()
+  .regex(STELLAR_PUBLIC_KEY_RE, 'must be a valid Stellar G... public key')
+  .refine((v) => StrKey.isValidEd25519PublicKey(v), 'must be a valid Stellar G... public key');
+
+export const StellarToken = z
+  .string()
+  .regex(STELLAR_TOKEN_RE, 'must be XLM or a valid Stellar C... contract id')
+  .refine((v) => v === 'XLM' || StrKey.isValidContract(v), 'must be XLM or a valid Stellar C... contract id');
 
 /*
  * These validators are the single source of truth for the request schemas in
@@ -72,9 +86,9 @@ export const CREATE_CONTRACT_RULES = {
 export const CreateContractBody = z
   .object({
     title: z.string().max(120).trim().optional(),
-    client: z.string().min(1),
-    freelancer: z.string().min(1),
-    token: z.string().max(64).optional().meta({ description: 'Token code; defaults to XLM' }),
+    client: StellarPublicKey,
+    freelancer: StellarPublicKey,
+    token: StellarToken.optional().meta({ description: 'Token contract id (C...) or XLM; defaults to XLM' }),
     milestones: Milestones.optional(),
     // Validated (range-checked against the store clock) by EscrowStore.create.
     fundingDeadline: z.string().optional().meta({
@@ -135,7 +149,7 @@ export const TEMPLATE_RULES = {
 
 export const CreateTemplateBody = z
   .object({
-    owner: z.string().min(1),
+    owner: StellarPublicKey,
     name: z.string().min(1).max(80).trim(),
     description: z.string().max(500).optional(),
     mode: TemplateModeEnum,
@@ -153,7 +167,7 @@ export const CreateTemplateBody = z
 
 export const UpdateTemplateBody = z
   .object({
-    owner: z.string().min(1),
+    owner: StellarPublicKey,
     name: z.string().min(1).max(80).trim().optional(),
     description: z.string().max(500).optional(),
     mode: TemplateModeEnum.optional(),
@@ -167,9 +181,9 @@ export const UpdateTemplateBody = z
     { message: TEMPLATE_RULES.updateNoMix, path: ['milestones'] },
   );
 
-export const TemplateOwnerQuery = z.object({ owner: z.string().min(1) }).strict();
+export const TemplateOwnerQuery = z.object({ owner: StellarPublicKey }).strict();
 
-export const DeleteTemplateBody = z.object({ owner: z.string().min(1) }).strict();
+export const DeleteTemplateBody = z.object({ owner: StellarPublicKey }).strict();
 
 
 export const DepositBody = z
@@ -223,7 +237,7 @@ export const ListQuery = z
   .strict();
 
 export const ReputationAddressParam = z.object({
-  address: z.string().min(1),
+  address: StellarPublicKey,
 });
 
 export const ReputationListQuery = z

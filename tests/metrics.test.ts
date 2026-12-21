@@ -92,7 +92,7 @@ describe('Prometheus metrics', () => {
     const app = createApp(new EscrowStore());
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] })
       .expect(201);
     const id = created.body.id;
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 }).expect(200);
@@ -125,21 +125,21 @@ describe('Prometheus metrics', () => {
     const app = createApp(store);
 
     const c1 = store.create({
-      client: 'GA_CLIENT',
-      freelancer: 'GB_FREELANCER',
-      token: 'USDC',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKYPUR',
+      token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ',
       milestones: [{ title: 'M1', amount: '1000' }],
     });
-    store.deposit(c1.id, '1000', 'GA_CLIENT');
+    store.deposit(c1.id, '1000', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
 
     const c2 = store.create({
-      client: 'GA_CLIENT',
-      freelancer: 'GB_FREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKYPUR',
       token: 'XLM',
       milestones: [{ title: 'M1', amount: '500' }],
     });
-    store.deposit(c2.id, '500', 'GA_CLIENT');
-    store.release(c2.id, 0, 'GA_CLIENT');
+    store.deposit(c2.id, '500', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
+    store.release(c2.id, 0, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
 
     const stats = store.stats();
     expect(stats.byToken.USDC).toBeDefined();
@@ -155,7 +155,7 @@ describe('Prometheus metrics', () => {
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
 
-    const usdcEscrowed = metricValue(res.text, 'escrow_value_escrowed', { token: 'USDC' });
+    const usdcEscrowed = metricValue(res.text, 'escrow_value_escrowed', { token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ' });
     expect(usdcEscrowed).toBe(1000);
 
     const xlmReleased = metricValue(res.text, 'escrow_value_released', { token: 'XLM' });

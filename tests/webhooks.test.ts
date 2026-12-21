@@ -75,9 +75,9 @@ describe('webhook delivery', () => {
     const seen: string[] = [];
     events.on((value) => seen.push(value.eventType));
     const store = new EscrowStore(events);
-    expect(() => store.create({ client: 'same', freelancer: 'same', milestones: [{ amount: 1 }] })).toThrow();
+    expect(() => store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMJED4', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMJED4', milestones: [{ amount: 1 }] })).toThrow();
     expect(seen).toEqual([]);
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     expect(seen).toEqual(['contract.created']);
     expect(() => store.deposit(contract.id, 2)).toThrow();
     expect(seen).toEqual(['contract.created']);
@@ -217,7 +217,7 @@ describe('webhook delivery', () => {
     await manager.create({ url: 'http://localhost:12345/hook', events: ['contract.created'] });
     const store = new EscrowStore(events);
     const started = Date.now();
-    store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     expect(Date.now() - started).toBeLessThan(100);
     await waitFor(() => client.mock.calls.length === 1);
     resolveDelivery();
@@ -594,7 +594,7 @@ describe('webhook redelivery', () => {
         const app = createApp(store);
         const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: `http://localhost:${port}/hook`, events: ['contract.created'] }).expect(201);
         const id = created.body.id as string;
-        store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+        store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
         let history: request.Response | undefined;
         await waitFor(() => received.length === 1);
         for (let i = 0; i < 50; i += 1) {
@@ -643,9 +643,9 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('emits contract.updated exactly once per edit, with the public contract and revision', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
-    store.edit(contract.id, { client: 'client', title: 'Renamed' });
+    store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'Renamed' });
     expect(seen).toHaveLength(1);
     expect(seen[0].eventType).toBe('contract.updated');
     expect(seen[0].data.contract).toMatchObject({ id: contract.id, title: 'Renamed', revision: contract.revision + 1 });
@@ -654,7 +654,7 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('emits contract.updated exactly once per deadline extension, without a revision', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
     const later = new Date(Date.parse(contract.fundingDeadline!) + 86_400_000).toISOString();
     const updated = store.extendDeadline(contract.id, 'client', later);
@@ -666,21 +666,21 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('does not emit contract.updated when an edit or extension fails', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
-    expect(() => store.edit(contract.id, { client: 'intruder', title: 'x' })).toThrow();
-    expect(() => store.edit(contract.id, { client: 'client' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMLMLM', title: 'x' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA' })).toThrow();
     expect(() => store.extendDeadline(contract.id, 'intruder', '2026-01-10T00:00:00.000Z')).toThrow();
     expect(() => store.extendDeadline(contract.id, 'client', 'not-a-date')).toThrow();
     store.deposit(contract.id, 1);
     seen.length = 0;
-    expect(() => store.edit(contract.id, { client: 'client', title: 'x' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'x' })).toThrow();
     expect(seen).toEqual([]);
   });
 
   it('emits reputation.updated with the reviewee reputation for a freelancer-to-client review', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     store.deposit(contract.id, 1);
     store.release(contract.id, 0);
     seen.length = 0;
@@ -698,7 +698,7 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('keeps rate() on reputation.issued only', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     store.deposit(contract.id, 1);
     store.release(contract.id, 0);
     seen.length = 0;
@@ -708,14 +708,14 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('never includes dispute reasons in contract.updated or reputation.updated payloads', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 2 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 2 }] });
     store.deposit(contract.id, 2);
     store.openDispute(contract.id, 'client', 'secret-dispute-reason');
     store.resolveDispute(contract.id, 1);
     seen.length = 0;
     store.createReview(contract.id, { reviewer: 'freelancer', rating: 3 });
-    const other = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
-    store.edit(other.id, { client: 'client', title: 'Edited' });
+    const other = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
+    store.edit(other.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'Edited' });
     expect(seen.map((event) => event.eventType)).toEqual(['reputation.updated', 'contract.created', 'contract.updated']);
     expect(JSON.stringify(seen)).not.toContain('secret-dispute-reason');
   });
@@ -726,11 +726,11 @@ describe('contract.updated and reputation.updated events', () => {
     events.on((value) => seen.push(value.eventType));
     const store = new EscrowStore(events);
     const app = createApp(store);
-    const created = await request(app).post('/api/v1/contracts').send({ client: 'GCLIENT', freelancer: 'GFREELANCER', milestones: [{ amount: 1 }] }).expect(201);
+    const created = await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL', milestones: [{ amount: 1 }] }).expect(201);
     seen.length = 0;
-    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GCLIENT', title: 'New title' }).expect(200);
+    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', title: 'New title' }).expect(200);
     expect(seen).toEqual(['contract.updated']);
-    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GOTHER', title: 'Nope' }).expect(403);
+    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJVK6H', title: 'Nope' }).expect(403);
     expect(seen).toEqual(['contract.updated']);
   });
 });

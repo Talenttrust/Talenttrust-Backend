@@ -9,7 +9,7 @@ describe('TalentTrust API', () => {
     it('serves ETag and Cache-Control: no-cache, supports If-None-Match 304, and bumps after mutation', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'G1', freelancer: 'G2', milestones: [{ amount: 500 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIYXFV', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI27NF', milestones: [{ amount: 500 }] });
       expect(created.status).toBe(201);
       const contractId = created.body.id;
       expect(created.body.version).toBe(1);
@@ -50,7 +50,7 @@ describe('TalentTrust API', () => {
     it('rejects stale If-Match on release with 412 and does not release', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GCLIENT', freelancer: 'GFREE', milestones: [{ amount: 750 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI4HUV', milestones: [{ amount: 750 }] });
       const contractId = created.body.id;
       await request(app).post(`/api/v1/contracts/${contractId}/deposit`).send({ amount: 750 });
 
@@ -83,7 +83,7 @@ describe('TalentTrust API', () => {
     it('always passes with If-Match: *', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GAX', freelancer: 'GBX', milestones: [{ amount: 300 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI6P4F', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJBYLG', milestones: [{ amount: 300 }] });
       const contractId = created.body.id;
 
       const dep = await request(app)
@@ -98,7 +98,7 @@ describe('TalentTrust API', () => {
     it('failed mutation does not bump version', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA1', freelancer: 'GB1', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJDQDW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJFI2G', milestones: [{ amount: 100 }] });
       const contractId = created.body.id;
 
       // Fail deposit with negative amount
@@ -117,10 +117,10 @@ describe('TalentTrust API', () => {
 
       const c1 = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'CL1', freelancer: 'FR1', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJHASW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJIZJG', milestones: [{ amount: 100 }] });
       const c2 = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'CL2', freelancer: 'FR2', milestones: [{ amount: 200 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKRBW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJMJYG', milestones: [{ amount: 200 }] });
 
       // List all
       const list1 = await request(testApp).get('/api/v1/contracts');
@@ -136,7 +136,7 @@ describe('TalentTrust API', () => {
       expect(list304.text).toBe('');
 
       // Filter changes -> list ETag changes
-      const listFilter = await request(testApp).get('/api/v1/contracts?party=CL1');
+      const listFilter = await request(testApp).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJHASW');
       expect(listFilter.status).toBe(200);
       const etagFilter = listFilter.header.etag;
       expect(etagFilter).not.toBe(etagList1);
@@ -155,7 +155,7 @@ describe('TalentTrust API', () => {
 
         const created = await request(requireApp)
           .post('/api/v1/contracts')
-          .send({ client: 'C_REQ', freelancer: 'F_REQ', milestones: [{ amount: 100 }] });
+          .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJOBQW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJR2PH', milestones: [{ amount: 100 }] });
         const contractId = created.body.id;
 
         // Mutation without If-Match should fail with 428

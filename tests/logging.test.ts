@@ -81,7 +81,7 @@ describe('structured request logging', () => {
 
     const bad = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GA', milestones: [1] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [1] })
       .set('x-request-id', 'badreq-0001');
     expect(bad.status).toBe(400);
     expect((bad.body as { requestId?: string }).requestId).toBe('badreq-0001');

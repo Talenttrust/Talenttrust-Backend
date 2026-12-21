@@ -63,16 +63,16 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const store = new EscrowStore();
     const app = createApp(store);
 
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 5);
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 4);
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 5);
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 2);
-    const last = addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_H', 1);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D', 5);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D', 4);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D', 5);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D', 2);
+    const last = addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D', 1);
 
-    const res = await request(app).get('/api/v1/reputation/GFREELANCER_H').expect(200);
+    const res = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D').expect(200);
     // GET /reputation/:address also carries asClient
     expect(res.body).toMatchObject({
-      address: 'GFREELANCER_H',
+      address: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALRC6D',
       completedContracts: 5,
       totalRating: 17,
       averageRating: 3.4,
@@ -90,9 +90,9 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const emptyApp = createApp(emptyStore);
 
     // With no ratings globally, m = 3 -> score = (C * 3 + 0) / (C + 0) = 3
-    const emptyUnrated = await request(emptyApp).get('/api/v1/reputation/GUNRATED').expect(200);
+    const emptyUnrated = await request(emptyApp).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALTKWT').expect(200);
     expect(emptyUnrated.body).toMatchObject({
-      address: 'GUNRATED',
+      address: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALTKWT',
       completedContracts: 0,
       totalRating: 0,
       averageRating: 0,
@@ -106,10 +106,10 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const app = createApp(store);
 
     const unrated = await request(app)
-      .get('/api/v1/reputation/GFREELANCERDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
+      .get('/api/v1/reputation/GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA')
       .expect(200);
     expect(unrated.body).toMatchObject({
-      address: 'GFREELANCERDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      address: 'GABAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEJXA',
       completedContracts: 0,
       totalRating: 0,
       averageRating: 0,
@@ -120,7 +120,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     });
 
     const rated = await request(app)
-      .get('/api/v1/reputation/GFREELANCERDEMOBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB')
+      .get('/api/v1/reputation/GACAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAJJHP')
       .expect(200);
     expect(rated.body.rank).toBe(1);
     expect(rated.body.score).toBe(5);
@@ -133,24 +133,24 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
     // Create ties on score/average:
     // F_Z and F_A both have 2 jobs with 5★ -> tied on score and completed, broken by address asc (F_A before F_Z)
-    addCompletedRatedJob(store, 'GC', 'GF_Z', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_Z', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_Z', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_Z', 5);
 
-    addCompletedRatedJob(store, 'GC', 'GF_A', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_A', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_A', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_A', 5);
 
     // F_MORE has 3 jobs with 5★ -> same average (5.0), whenglobal mean is 5.0 also same score (5.0),
     // tie broken by completed desc (F_MORE before F_A and F_Z)
-    addCompletedRatedJob(store, 'GC', 'GF_MORE', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_MORE', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_MORE', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_MORE', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_MORE', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_MORE', 5);
 
     // F_ONE has 1 job with 5★
-    addCompletedRatedJob(store, 'GC', 'GF_ONE', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_ONE', 5);
 
     // F_MID has 2 jobs with 4★
-    addCompletedRatedJob(store, 'GC', 'GF_MID', 4);
-    addCompletedRatedJob(store, 'GC', 'GF_MID', 4);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_MID', 4);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_MID', 4);
 
     // Deterministic tie-breaking on average (GF_MORE, GF_A, GF_Z, GF_ONE all have average 5):
     // Order must be: GF_MORE (3 jobs), GF_A (2 jobs, 'GF_A' < 'GF_Z'), GF_Z (2 jobs), GF_ONE (1 job), GF_MID (avg 4)
@@ -198,13 +198,13 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const store = new EscrowStore({ priorWeight: 5 });
     const app = createApp(store);
 
-    addCompletedRatedJob(store, 'GC', 'GF_1', 3);
-    addCompletedRatedJob(store, 'GC', 'GF_2', 4);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 3);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD', 4);
 
     // Warm the cache
     const first = await request(app).get('/api/v1/reputation?sort=score').expect(200);
-    expect(first.body.data.map((r: Reputation) => r.address)).toEqual(['GF_2', 'GF_1']);
-    expect((await request(app).get('/api/v1/reputation/GF_1')).body.rank).toBe(2);
+    expect(first.body.data.map((r: Reputation) => r.address)).toEqual(['GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS']);
+    expect((await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS')).body.rank).toBe(2);
 
     // Verify cached object is reused when no ratings occur, then invalidated on rate()
     const cacheBefore = (store as unknown as { leaderboardCache: unknown }).leaderboardCache;
@@ -216,7 +216,7 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     for (let i = 0; i < 2; i++) {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GC', freelancer: 'GF_1', milestones: [{ amount: 50 }] })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', milestones: [{ amount: 50 }] })
         .expect(201);
       await request(app).post(`/api/v1/contracts/${created.body.id}/deposit`).send({ amount: 50 }).expect(200);
       await request(app).post(`/api/v1/contracts/${created.body.id}/milestones/0/release`).expect(200);
@@ -224,10 +224,10 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     }
 
     const second = await request(app).get('/api/v1/reputation?sort=score').expect(200);
-    expect(second.body.data.map((r: Reputation) => r.address)).toEqual(['GF_1', 'GF_2']);
+    expect(second.body.data.map((r: Reputation) => r.address)).toEqual(['GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD']);
     expect(second.body.data[0].rank).toBe(1);
     expect(second.body.data[1].rank).toBe(2);
-    expect((await request(app).get('/api/v1/reputation/GF_2')).body.rank).toBe(2);
+    expect((await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD')).body.rank).toBe(2);
   });
 
   it('rejects invalid leaderboard query parameters', async () => {
@@ -244,30 +244,30 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
 
   it('validates reviews pagination parameters and rejects repeated values', async () => {
     const store = new EscrowStore();
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_REVIEWS', 5);
-    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER_REVIEWS', 4);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT', 5);
+    addCompletedRatedJob(store, 'GCLIENT', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT', 4);
     const app = createApp(store);
 
     for (const limit of ['abc', '0', '101', '1.5']) {
-      const response = await request(app).get(`/api/v1/reputation/GFREELANCER_REVIEWS/reviews?limit=${limit}`).expect(400);
+      const response = await request(app).get(`/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?limit=${limit}`).expect(400);
       expect(response.body.error).toBe('invalid_limit');
     }
     for (const cursor of ['abc', '0', '-1', '1.5']) {
-      const response = await request(app).get(`/api/v1/reputation/GFREELANCER_REVIEWS/reviews?cursor=${cursor}`).expect(400);
+      const response = await request(app).get(`/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?cursor=${cursor}`).expect(400);
       expect(response.body.error).toBe('invalid_cursor');
     }
 
-    const repeatedLimit = await request(app).get('/api/v1/reputation/GFREELANCER_REVIEWS/reviews?limit=1&limit=2').expect(400);
+    const repeatedLimit = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?limit=1&limit=2').expect(400);
     expect(repeatedLimit.body.error).toBe('invalid_limit');
-    const repeatedCursor = await request(app).get('/api/v1/reputation/GFREELANCER_REVIEWS/reviews?cursor=1&cursor=2').expect(400);
+    const repeatedCursor = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?cursor=1&cursor=2').expect(400);
     expect(repeatedCursor.body.error).toBe('invalid_cursor');
 
-    const firstPage = await request(app).get('/api/v1/reputation/GFREELANCER_REVIEWS/reviews?limit=1').expect(200);
+    const firstPage = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?limit=1').expect(200);
     expect(firstPage.body.reviews).toHaveLength(1);
     expect(firstPage.body.nextCursor).toBeTruthy();
 
     const secondPage = await request(app)
-      .get(`/api/v1/reputation/GFREELANCER_REVIEWS/reviews?limit=1&cursor=${firstPage.body.nextCursor}`)
+      .get(`/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALX2HT/reviews?limit=1&cursor=${firstPage.body.nextCursor}`)
       .expect(200);
     expect(secondPage.body.reviews).toHaveLength(1);
     expect(secondPage.body.nextCursor).toBeNull();
@@ -354,11 +354,11 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const store = new EscrowStore({ clock: () => now, priorWeight: 5 });
     const app = createApp(store);
 
-    addCompletedRatedJob(store, 'GC', 'GF_A', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_A', 5);
     now = new Date('2026-02-01T00:00:00.000Z');
-    addCompletedRatedJob(store, 'GC', 'GF_B', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_C', 4);
-    addCompletedRatedJob(store, 'GC', 'GF_D', 3);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_B', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_C', 4);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GF_D', 3);
 
     // Paginate within since=2026-01-15
     const page1 = await request(app)
@@ -400,11 +400,11 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     const store = new EscrowStore({ clock: () => now, priorWeight: 5 });
     const app = createApp(store);
 
-    addCompletedRatedJob(store, 'GC', 'GF_1', 3);
-    addCompletedRatedJob(store, 'GC', 'GF_2', 4);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 3);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD', 4);
 
     const first = await request(app).get('/api/v1/reputation?windowDays=30').expect(200);
-    expect(first.body.data.map((r: Reputation) => r.address)).toEqual(['GF_2', 'GF_1']);
+    expect(first.body.data.map((r: Reputation) => r.address)).toEqual(['GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS']);
 
     const cacheMap = (store as unknown as { windowedLeaderboardCache: Map<string, unknown> }).windowedLeaderboardCache;
     const cachedEntry = cacheMap.get('windowDays:30');
@@ -415,12 +415,12 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
     expect(cacheMap.get('windowDays:30')).toBe(cachedEntry);
 
     // New rating invalidates windowed cache
-    addCompletedRatedJob(store, 'GC', 'GF_1', 5);
-    addCompletedRatedJob(store, 'GC', 'GF_1', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 5);
+    addCompletedRatedJob(store, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 5);
     expect(cacheMap.size).toBe(0);
 
     const second = await request(app).get('/api/v1/reputation?windowDays=30').expect(200);
-    expect(second.body.data.map((r: Reputation) => r.address)).toEqual(['GF_1', 'GF_2']);
+    expect(second.body.data.map((r: Reputation) => r.address)).toEqual(['GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALOZBS', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALVSPD']);
   });
 
   it('rejects malformed, future, or mutually exclusive since/windowDays with 400 invalid_since', async () => {

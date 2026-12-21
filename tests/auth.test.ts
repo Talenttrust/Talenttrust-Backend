@@ -222,7 +222,7 @@ describe('wallet-signature auth', () => {
     it('returns 401 when no Authorization header is present', async () => {
       const { app } = makeApp();
       const res = await request(app).post('/api/v1/contracts').send({
-        freelancer: 'GB',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         milestones: [{ amount: 100 }],
       });
       expect(res.status).toBe(401);
@@ -235,7 +235,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', 'NotBearer abc')
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('unauthorized');
     });
@@ -271,7 +271,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', `Bearer ${forged}`)
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
     });
 
@@ -282,7 +282,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', `Bearer ${token}`)
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
     });
   });

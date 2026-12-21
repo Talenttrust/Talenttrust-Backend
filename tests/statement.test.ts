@@ -110,7 +110,7 @@ function buildStore() {
   const c3 = store.create({
     title: 'Old project',
     client: CLIENT,
-    freelancer: 'GFIXEDFREELANCERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALYD4D',
     milestones: [{ title: 'Work', amount: 200 }],
   });
   now = undefined;
@@ -119,7 +119,7 @@ function buildStore() {
   const c4 = store.create({
     title: '=HYPERLINK("http://evil.example","click")',
     client: CLIENT,
-    freelancer: 'GINJECTIONFREELANCERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL2LUT',
     milestones: [{ title: 'Task', amount: 50 }],
   });
 
@@ -127,7 +127,7 @@ function buildStore() {
   const c5 = store.create({
     title: 'Work, "quoted" and\nnewline',
     client: CLIENT,
-    freelancer: 'GSPECIALFREELANCERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL4TND',
     milestones: [{ title: 'Task', amount: 75 }],
   });
 
@@ -218,12 +218,12 @@ describe('Statement CSV – role and party filtering', () => {
     store.create({
       title: 'As client',
       client: CLIENT,
-      freelancer: 'GOTHERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL63FT',
       milestones: [{ amount: 100 }],
     });
     store.create({
       title: 'As freelancer',
-      client: 'GOTHERBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMAFB4',
       freelancer: CLIENT,
       milestones: [{ amount: 200 }],
     });
