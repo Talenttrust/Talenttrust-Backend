@@ -1048,6 +1048,8 @@ const spec = {
             lastError: { type: 'string', nullable: true },
             eventsStored: { type: 'integer' },
             lagLedgers: { type: 'integer' },
+            latestLedger: { type: 'integer', nullable: true },
+            lastIndexedLedger: { type: 'integer', nullable: true },
           },
         }),
       },

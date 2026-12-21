@@ -442,6 +442,56 @@ describe('EventIndexer', () => {
     });
   });
 
+  describe('latestLedger and lastIndexedLedger', () => {
+    it('returns null for both latestLedger and lastIndexedLedger before any run', () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      const state = indexer.getState();
+      expect(state.latestLedger).toBeNull();
+      expect(state.lastIndexedLedger).toBeNull();
+    });
+
+    it('reports latestLedger from RPC and lastIndexedLedger from highest event ledger after a run', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      const symbol = xdr.ScVal.scvSymbol('created');
+      const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
+      const address = xdr.ScVal.scvString('GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+      const amount = nativeToScVal(100n, { type: 'u128' });
+
+      fakeServer.addEvent({
+        id: 'event-1',
+        ledger: 120,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'hash-1',
+        topic: [symbol, u64, address, address],
+        value: amount,
+      });
+      fakeServer.addEvent({
+        id: 'event-2',
+        ledger: 145,
+        ledgerClosedAt: '2024-01-01T00:00:05Z',
+        txHash: 'hash-2',
+        topic: [symbol, u64, address, address],
+        value: amount,
+      });
+      fakeServer.setLatestLedger(150);
+
+      await indexer.runOnce();
+
+      const state = indexer.getState();
+      expect(state.latestLedger).toBe(150);
+      expect(state.lastIndexedLedger).toBe(145);
+      expect(state.lagLedgers).toBe(5);
+    });
+  });
+
   describe('INDEXER_START_LEDGER and getStartLedger', () => {
     afterEach(() => {
       delete process.env.INDEXER_START_LEDGER;
