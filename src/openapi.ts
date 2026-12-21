@@ -7,14 +7,17 @@ import {
   CancelBody,
   CREATE_CONTRACT_RULES,
   CreateContractBody,
+  CreateReviewBody,
   CreateTemplateBody,
   DeleteTemplateBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   MilestoneIndexParam,
-  Milestones,
   RateBody,
   ResolveBody,
   TEMPLATE_RULES,
@@ -191,7 +194,6 @@ const fieldsError = {
 };
 
 const amountSchema = requestSchema(Amount);
-const milestonesSchema = requestSchema(Milestones);
 
 const spec = {
   openapi: '3.0.3',
@@ -733,14 +735,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['client', 'fundingDeadline'],
-            properties: {
-              client: { type: 'string' },
-              fundingDeadline: { type: 'string', format: 'date-time', description: 'Later than the current deadline, at most 90 days from now' },
-            },
-          }),
+          content: json(requestSchema(ExtendDeadlineBody)),
         },
         responses: {
           ...ok('Deadline extended', contractRef),
@@ -1272,16 +1267,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['client'],
-            minProperties: 2,
-            properties: {
-              client: { type: 'string' },
-              title: { type: 'string' },
-              milestones: milestonesSchema,
-            },
-          }),
+          content: json(requestSchema(EditContractBody)),
         },
         responses: {
           ...ok('Updated contract', contractRef),
@@ -1430,15 +1416,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['reviewer', 'rating'],
-            properties: {
-              reviewer: { type: 'string', description: 'Client or freelancer address of the contract' },
-              rating: { type: 'integer', minimum: 1, maximum: 5 },
-              comment: { type: 'string', maxLength: 1000, description: 'Trimmed; control characters rejected' },
-            },
-          }),
+          content: json(requestSchema(CreateReviewBody)),
         },
         responses: {
           201: { description: 'Created', content: json(reviewRef) },
@@ -1456,13 +1434,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['escrowId'],
-            properties: {
-              escrowId: { type: 'string', description: 'On-chain escrow identifier' },
-            },
-          }),
+          content: json(requestSchema(LinkEscrowBody)),
         },
         responses: {
           200: { description: 'Linked contract', content: json(contractRef) },
