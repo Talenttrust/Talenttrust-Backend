@@ -898,3 +898,232 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
   });
 });
 
+describe('webhook sequence numbers and ordered delivery', () => {
+  it('assigns monotonically increasing X-Event-Sequence per subscription and records it in history', async () => {
+    const seen: Record<string, string[]> = { a: [], b: [] };
+    const client = jest.fn(async (url: URL, _body: string, headers: Record<string, string>) => {
+      const key = url.pathname === '/a' ? 'a' : 'b';
+      seen[key].push(headers['X-Event-Sequence']);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    const subA = await manager.create({ url: 'http://localhost:12345/a', events: ['*'] });
+    const subB = await manager.create({ url: 'http://localhost:12345/b', events: ['contract.funded'] });
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => seen.a.length === 3 && seen.b.length === 1);
+    expect(seen.a).toEqual(['1', '2', '3']);
+    expect(seen.b).toEqual(['1']);
+
+    // History is newest-first
+    expect(manager.history(subA.subscription.id).map((d) => d.sequence)).toEqual([3, 2, 1]);
+    expect(manager.history(subB.subscription.id).map((d) => d.sequence)).toEqual([1]);
+  });
+
+  it('delivers ordered subscriptions strictly in FIFO order in inline retry mode', async () => {
+    const attempts: Array<{ eventType: string; seq: string }> = [];
+    let firstEventAttempts = 0;
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const eventType = headers['X-Event-Type'];
+      const seq = headers['X-Event-Sequence'];
+      attempts.push({ eventType, seq });
+      if (seq === '1') {
+        firstEventAttempts += 1;
+        return { statusCode: firstEventAttempts === 1 ? 500 : 200 };
+      }
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => new Promise((resolve) => setTimeout(resolve, 10)),
+      random: () => 0.5,
+      queueRetriesOnly: false,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered', events: ['*'], ordered: true });
+    expect(created.subscription.ordered).toBe(true);
+
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => attempts.length === 3);
+    expect(attempts).toEqual([
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'milestone.released', seq: '2' },
+    ]);
+    const history = manager.history(created.subscription.id);
+    expect(history.map((d) => ({ eventType: d.eventType, sequence: d.sequence, status: d.status }))).toEqual([
+      { eventType: 'milestone.released', sequence: 2, status: 'success' },
+      { eventType: 'contract.funded', sequence: 1, status: 'success' },
+    ]);
+  });
+
+  it('holds event 2 while event 1 is pending a retry in queueRetriesOnly mode and delivers after processDue', async () => {
+    const attempts: Array<{ eventType: string; seq: string }> = [];
+    let firstEventAttempts = 0;
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const eventType = headers['X-Event-Type'];
+      const seq = headers['X-Event-Sequence'];
+      attempts.push({ eventType, seq });
+      if (seq === '1') {
+        firstEventAttempts += 1;
+        return { statusCode: firstEventAttempts === 1 ? 500 : 200 };
+      }
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered-q', events: ['*'], ordered: true });
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => attempts.length === 1);
+    // Give event loop a tick to confirm event 2 is NOT attempted while event 1 is pending retry
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(attempts).toEqual([{ eventType: 'contract.funded', seq: '1' }]);
+
+    const pendingHistory = manager.history(created.subscription.id);
+    const event1 = pendingHistory.find((d) => d.sequence === 1)!;
+    const event2 = pendingHistory.find((d) => d.sequence === 2)!;
+    expect(event1.status).toBe('pending');
+    expect(event1.nextAttemptAt).toBeTruthy();
+    expect(event2.status).toBe('pending');
+    expect(event2.attempts).toBe(0);
+
+    // Advance time past event 1's nextAttemptAt and processDue
+    const future = new Date(event1.nextAttemptAt!).getTime() + 1000;
+    const result = await manager.processDue(future);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+
+    await waitFor(() => attempts.length === 3);
+    expect(attempts).toEqual([
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'milestone.released', seq: '2' },
+    ]);
+    expect(manager.history(created.subscription.id).every((d) => d.status === 'success')).toBe(true);
+  });
+
+  it('advances an ordered subscription queue when event 1 fails permanently', async () => {
+    const attempts: string[] = [];
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      attempts.push(headers['X-Event-Sequence']);
+      return { statusCode: headers['X-Event-Sequence'] === '1' ? 400 : 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, queueRetriesOnly: true });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered-fail', events: ['*'], ordered: true });
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    await waitFor(() => attempts.length === 2);
+    expect(attempts).toEqual(['1', '2']);
+    const history = manager.history(created.subscription.id);
+    expect(history.find((d) => d.sequence === 1)?.status).toBe('failed');
+    expect(history.find((d) => d.sequence === 2)?.status).toBe('success');
+  });
+
+  it('keeps concurrent delivery for unordered subscriptions', async () => {
+    let releaseFirst!: () => void;
+    const delivered: string[] = [];
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const seq = headers['X-Event-Sequence'];
+      if (seq === '1') {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      delivered.push(seq);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    const created = await manager.create({ url: 'http://localhost:12345/unordered', events: ['*'] });
+    expect(created.subscription.ordered).toBe(false);
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    // Event 2 finishes while event 1 is still blocked in flight
+    await waitFor(() => delivered.includes('2'));
+    expect(delivered).toEqual(['2']);
+    releaseFirst();
+    await waitFor(() => delivered.length === 2);
+    expect(delivered).toEqual(['2', '1']);
+  });
+
+  it('does not let a blocked ordered subscription delay other subscriptions', async () => {
+    let releaseBlocked!: () => void;
+    const deliveredOther: string[] = [];
+    const client = jest.fn(async (url: URL, _body: string, headers: Record<string, string>) => {
+      if (url.pathname === '/blocked') {
+        await new Promise<void>((resolve) => { releaseBlocked = resolve; });
+        return { statusCode: 200 };
+      }
+      deliveredOther.push(`${url.pathname}:${headers['X-Event-Sequence']}`);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    await manager.create({ url: 'http://localhost:12345/blocked', events: ['*'], ordered: true });
+    await manager.create({ url: 'http://localhost:12345/other-ordered', events: ['*'], ordered: true });
+    await manager.create({ url: 'http://localhost:12345/other-unordered', events: ['*'], ordered: false });
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    await waitFor(() => deliveredOther.length === 4);
+    expect(deliveredOther.filter((e) => e.startsWith('/other-ordered:'))).toEqual(['/other-ordered:1', '/other-ordered:2']);
+    expect(deliveredOther.filter((e) => e.startsWith('/other-unordered:')).sort()).toEqual(['/other-unordered:1', '/other-unordered:2']);
+    releaseBlocked();
+  });
+
+  it('accepts, updates, and validates the ordered flag via the HTTP API', async () => {
+    process.env.WEBHOOK_ADMIN_TOKEN = 'test-admin-token';
+    try {
+      const app = createApp(new EscrowStore());
+      const auth = { Authorization: 'Bearer test-admin-token' };
+      const created = await request(app)
+        .post('/api/v1/webhook-subscriptions')
+        .set(auth)
+        .send({ url: 'http://localhost:12345/hook', events: ['*'], ordered: true })
+        .expect(201);
+      expect(created.body.ordered).toBe(true);
+
+      const updated = await request(app)
+        .patch(`/api/v1/webhook-subscriptions/${created.body.id}`)
+        .set(auth)
+        .send({ ordered: false })
+        .expect(200);
+      expect(updated.body.ordered).toBe(false);
+
+      await request(app)
+        .post('/api/v1/webhook-subscriptions')
+        .set(auth)
+        .send({ url: 'http://localhost:12345/hook', events: ['*'], ordered: 'yes' })
+        .expect(400)
+        .expect(({ body }) => expect(body.error).toBe('invalid_ordered'));
+
+      await request(app)
+        .patch(`/api/v1/webhook-subscriptions/${created.body.id}`)
+        .set(auth)
+        .send({ ordered: 1 })
+        .expect(400)
+        .expect(({ body }) => expect(body.error).toBe('invalid_ordered'));
+    } finally {
+      delete process.env.WEBHOOK_ADMIN_TOKEN;
+    }
+  });
+});
+
+
