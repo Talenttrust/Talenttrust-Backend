@@ -388,7 +388,17 @@ export class WebhookManager {
     return publicSubscription(subscription);
   }
 
-  remove(id: string): { id: string; deleted: true } { this.require(id); this.subscriptions.delete(id); return { id, deleted: true }; }
+  remove(id: string): { id: string; deleted: true } {
+    this.require(id);
+    this.subscriptions.delete(id);
+    const deliveries = this.deliveriesBySubscription.get(id) ?? [];
+    for (const delivery of deliveries) {
+      this.deliveries.delete(delivery.id);
+      this.payloads.delete(delivery.id);
+    }
+    this.deliveriesBySubscription.delete(id);
+    return { id, deleted: true };
+  }
 
   rotateSecret(id: string, graceSeconds: number = 86400): { subscription: WebhookSubscriptionPublic; secret: string } {
     const subscription = this.require(id);
@@ -602,6 +612,16 @@ export class WebhookManager {
     let failed = 0;
 
     for (const record of dueDeliveries) {
+      const subscription = this.subscriptions.get(record.subscriptionId);
+      if (!subscription || !subscription.active) {
+        record.status = 'failed';
+        record.lastError = 'subscription_inactive';
+        record.nextAttemptAt = null;
+        record.updatedAt = new Date(this.now()).toISOString();
+        failed += 1;
+        continue;
+      }
+
       record.attempts += 1;
       record.updatedAt = new Date(this.now()).toISOString();
       let retryAfterMs: number | undefined;
