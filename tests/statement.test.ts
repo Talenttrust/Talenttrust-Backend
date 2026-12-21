@@ -15,6 +15,7 @@
  */
 
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { csvCell } from '../src/csv';
@@ -79,9 +80,9 @@ const RECENT_FROM = new Date(Date.now() - 2 * 365 * DAY_MS).toISOString().slice(
 const RECENT_TO = new Date(Date.now() + DAY_MS).toISOString().slice(0, 10);
 
 // ── Addresses used across tests ───────────────────────────────────────────────
-const CLIENT     = 'GCLIENTTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const FREELANCER = 'GFREELANCERTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const OTHER_CLIENT = 'GCLIENTOTHERBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+const CLIENT     = Keypair.random().publicKey();
+const FREELANCER = Keypair.random().publicKey();
+const OTHER_CLIENT = Keypair.random().publicKey();
 
 // ── Store factory ─────────────────────────────────────────────────────────────
 function buildStore() {
@@ -322,6 +323,16 @@ describe('Statement CSV – error cases', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_role');
   });
+
+  it('returns 400 invalid_address for a malformed address', async () => {
+    const { store } = buildStore();
+    for (const bad of ['not-a-stellar-address', 'GSHORT', 'foo']) {
+      const res = await request(createApp({ store }))
+        .get(`/api/v1/parties/${bad}/statement.csv`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_address');
+    }
+  });
 });
 
 // =============================================================================
@@ -513,6 +524,35 @@ describe('Statement JSON endpoint', () => {
       .query({ from: '2030-01-01', to: '2020-01-01' });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_range');
+  });
+
+  it('returns 400 invalid_address for a malformed address', async () => {
+    const { store } = buildStore();
+    const res = await request(createApp({ store }))
+      .get('/api/v1/parties/not-a-stellar-address/statement.json');
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_address');
+  });
+
+  it('defaults the statement range end to the store clock time', async () => {
+    let now = Date.parse('2026-06-15T11:00:00.000Z');
+    const store = new EscrowStore(() => new Date(now));
+    store.create({
+      title: 'Clocked contract',
+      client: CLIENT,
+      freelancer: FREELANCER,
+      milestones: [{ title: 'Work', amount: 100 }],
+    });
+    const fixedClock = '2026-06-15T12:00:00.000Z';
+    now = Date.parse(fixedClock);
+
+    const res = await request(createApp({ store }))
+      .get(`/api/v1/parties/${CLIENT}/statement.json`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.to).toBe(fixedClock);
+    expect(res.body.from).toBe(new Date(Date.parse(fixedClock) - 365 * DAY_MS).toISOString());
+    expect(res.body.data).toHaveLength(1);
   });
 });
 
