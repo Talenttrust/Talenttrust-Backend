@@ -167,8 +167,8 @@ export const listQueryDocs: Record<string, ParamDoc> = {
   party: { description: 'Client or freelancer address' },
   role: { description: 'Restricts `party` to the given role; requires `party`', schema: { enum: ['client', 'freelancer'] } },
   token: { description: 'Exact token match' },
-  createdAfter: { description: 'ISO-8601 lower bound on createdAt', schema: { format: 'date-time' } },
-  createdBefore: { description: 'ISO-8601 upper bound on createdAt', schema: { format: 'date-time' } },
+  createdAfter: { description: 'ISO-8601 date or date-time lower bound on createdAt; normalized to UTC', schema: { anyOf: [{ format: 'date' }, { format: 'date-time' }] } },
+  createdBefore: { description: 'ISO-8601 date or date-time upper bound on createdAt; normalized to UTC', schema: { anyOf: [{ format: 'date' }, { format: 'date-time' }] } },
   limit: { description: 'Page size', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
   cursor: { description: 'Opaque cursor returned in `page.nextCursor`' },
   sort: {
