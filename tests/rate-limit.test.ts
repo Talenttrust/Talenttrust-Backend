@@ -2,6 +2,8 @@ import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { RateLimiter, createRateLimiterFromEnv } from '../src/rateLimit';
+import { parseApiKeysConfig, sha256Hex } from '../src/auth/apiKeysConfig';
+import { issueWalletToken } from '../src/auth/jwt';
 
 // ---------------------------------------------------------------------------
 // Unit tests: RateLimiter class
@@ -288,5 +290,131 @@ describe('chain rate-limit policy (existing behaviour)', () => {
     await request(app).get('/api/v1/chain/contracts/1');
     const limited = await request(app).get('/api/v1/chain/contracts/2').expect(429);
     expect(limited.body.requestId).toEqual(expect.any(String));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Principal-keyed rate limiting (API keys, wallet tokens, IP fallback)
+// ---------------------------------------------------------------------------
+
+describe('Principal-keyed rate limiting', () => {
+  const AUTH_SECRET = 'test-rate-limit-principal-secret-32b!';
+  const KEY_A = 'secret-key-alpha';
+  const KEY_B = 'secret-key-beta';
+  const KEY_EXPIRED = 'secret-key-expired';
+
+  function makePrincipalApp(limits: { default?: number; chain?: number }, nowMs = Date.UTC(2026, 0, 1)) {
+    const apiKeys = parseApiKeysConfig(
+      JSON.stringify([
+        { id: 'key-a', hash: `sha256:${sha256Hex(KEY_A)}`, scopes: ['admin:read'] },
+        { id: 'key-b', hash: `sha256:${sha256Hex(KEY_B)}`, scopes: ['admin:read'] },
+        { id: 'key-expired', hash: `sha256:${sha256Hex(KEY_EXPIRED)}`, scopes: ['admin:read'], expiresAt: new Date(nowMs - 1000).toISOString() },
+      ]),
+    );
+    const rateLimiter = new RateLimiter({
+      limits: { default: limits.default ?? 1000, auth: 1000, tx: 1000, chain: limits.chain ?? 1000 },
+      windowMs: 60_000,
+    });
+    return createApp({
+      store: new EscrowStore(),
+      rateLimiter,
+      authSecret: AUTH_SECRET,
+      authRequired: false,
+      now: () => nowMs,
+      apiKeys,
+      apiKeyClock: () => nowMs,
+    });
+  }
+
+  it('gives two API keys behind the same IP separate budgets', async () => {
+    const app = makePrincipalApp({ default: 2 });
+
+    // Exhaust key-a's budget from 203.0.113.10
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '203.0.113.10').set('X-API-Key', KEY_A).expect(200);
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '203.0.113.10').set('X-API-Key', KEY_A).expect(200);
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '203.0.113.10').set('X-API-Key', KEY_A).expect(429);
+
+    // key-b from the exact same IP still has its full budget of 2
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '203.0.113.10').set('X-API-Key', KEY_B).expect(200);
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .set('Authorization', `ApiKey ${KEY_B}`)
+      .expect(200);
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '203.0.113.10').set('X-API-Key', KEY_B).expect(429);
+  });
+
+  it('gives two API keys behind the same IP separate chain-read budgets', async () => {
+    const app = makePrincipalApp({ chain: 1 });
+
+    await request(app)
+      .get('/api/v1/chain/contracts/1')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .set('X-API-Key', KEY_A)
+      .expect((r) => expect(r.status).not.toBe(429));
+    await request(app)
+      .get('/api/v1/chain/contracts/2')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .set('X-API-Key', KEY_A)
+      .expect(429);
+
+    // key-b from the same IP still has its chain-read budget
+    await request(app)
+      .get('/api/v1/chain/contracts/3')
+      .set('X-Forwarded-For', '203.0.113.20')
+      .set('X-API-Key', KEY_B)
+      .expect((r) => expect(r.status).not.toBe(429));
+  });
+
+  it('shares one budget for a single wallet token used from two IPs', async () => {
+    const nowMs = Date.UTC(2026, 0, 1);
+    const app = makePrincipalApp({ default: 2 }, nowMs);
+    const { token } = issueWalletToken('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', AUTH_SECRET, () => nowMs);
+
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '198.51.100.1')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '198.51.100.2')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    // Third request from yet another IP is blocked because the wallet budget is exhausted
+    const limited = await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '198.51.100.3')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(429);
+    expect(limited.body.error).toBe('rate_limited');
+  });
+
+  it('falls back to IP keying for unauthenticated, invalid, or expired credentials', async () => {
+    const app = makePrincipalApp({ default: 3 });
+
+    // All three requests come from the same IP with no/invalid/expired credentials -> share one IP budget of 3
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '192.0.2.50').expect(200);
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '192.0.2.50')
+      .set('X-API-Key', 'not-a-valid-key')
+      .expect(200);
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '192.0.2.50')
+      .set('X-API-Key', KEY_EXPIRED)
+      .expect(200);
+
+    // Fourth request with an invalid Bearer token from the same IP hits the exhausted IP budget
+    await request(app)
+      .get('/api/v1/stats')
+      .set('X-Forwarded-For', '192.0.2.50')
+      .set('Authorization', 'Bearer invalid.jwt.token')
+      .expect(429);
+
+    // A different IP still has its own unauthenticated budget
+    await request(app).get('/api/v1/stats').set('X-Forwarded-For', '192.0.2.51').expect(200);
   });
 });

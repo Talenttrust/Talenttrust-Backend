@@ -97,7 +97,7 @@ declare global {
     }
   }
 }
-import { idempotency, IdempotencyStore, MemoryIdempotencyStore } from './idempotency';
+import { idempotency, IdempotencyStore, MemoryIdempotencyStore, principalOf } from './idempotency';
 
 const startedAt = Date.now();
 
@@ -334,15 +334,23 @@ export function createApp(
   // --- Rate limiting ---
   const rateLimiter = deps.rateLimiter ?? createRateLimiterFromEnv();
   const rateLimitedTotal = registry.counter('rate_limited_total', 'Total number of rate-limited requests', ['policy']);
+  const principalOpts = {
+    authSecret: auth.secret,
+    now: auth.now,
+    apiKeys,
+    apiKeyClock: deps.apiKeyClock,
+  };
+  const rateLimitKey = (req: Request): string => principalOf(req, principalOpts) ?? req.ip ?? 'unknown';
 
   /**
-   * Express middleware factory: checks the named policy for the client IP
-   * (and falls through transparently when allowed).
+   * Express middleware factory: checks the named policy for the caller
+   * (authenticated principal when present, otherwise client IP)
+   * and falls through transparently when allowed.
    * On breach: sets RFC-compliant headers and throws 429 rate_limited.
    */
   const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => void) =>
     (req: Request, res: Response, next: NextFunction) => {
-      const key = req.ip ?? 'unknown';
+      const key = rateLimitKey(req);
       const result = rateLimiter.check(policy, key);
       // Always attach standard headers on non-exempt responses
       if (Number.isFinite(result.limit)) {
@@ -360,7 +368,7 @@ export function createApp(
 
   /** Chain read rate limit: 429 chain_rate_limited (keeps existing error code/message). */
   const allowChainRead = (req: Request, res: Response) => {
-    const key = req.ip ?? 'unknown';
+    const key = rateLimitKey(req);
     const result = rateLimiter.check('chain', key);
     if (Number.isFinite(result.limit)) {
       res.setHeader('RateLimit-Limit', String(result.limit));
@@ -549,9 +557,7 @@ export function createApp(
   v1.use(
     idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(), {
       required: options.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
-      authSecret: auth.secret,
-      now: auth.now,
-      apiKeys,
+      ...principalOpts,
     }),
   );
 
