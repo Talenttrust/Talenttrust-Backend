@@ -682,8 +682,22 @@ export class WebhookManager {
   }
 
   private trimHistory() {
-    while (this.deliveries.size > this.maxHistory) {
-      const oldestId = this.deliveries.keys().next().value as string;
+    // Pending deliveries are exempt: the cap applies to terminal history
+    // only, so a burst cannot evict a delivery awaiting retry.
+    let terminal = 0;
+    for (const delivery of this.deliveries.values()) {
+      if (delivery.status !== 'pending') terminal += 1;
+    }
+    while (terminal > this.maxHistory) {
+      let oldestId: string | undefined;
+      for (const [id, delivery] of this.deliveries) {
+        if (delivery.status !== 'pending') {
+          oldestId = id;
+          break;
+        }
+      }
+      if (oldestId === undefined) break;
+      terminal -= 1;
       const oldest = this.deliveries.get(oldestId);
       this.deliveries.delete(oldestId);
       this.payloads.delete(oldestId);
