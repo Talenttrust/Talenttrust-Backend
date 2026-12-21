@@ -204,7 +204,7 @@ export function idempotency(store: IdempotencyStore, opts: IdempotencyOptions = 
                 // Snapshot: handlers return live store objects that later requests mutate.
                 body: JSON.parse(JSON.stringify(payload ?? null)),
                 headers: pickHeaders(res),
-                createdAt: Date.now(),
+                createdAt: opts.now ? opts.now() : Date.now(),
               }
             : undefined; // 5xx: release the key so the client can retry
         void (async () => {
@@ -234,7 +234,7 @@ export function idempotency(store: IdempotencyStore, opts: IdempotencyOptions = 
                 body: null,
                 noBody: true,
                 headers: pickHeaders(res),
-                createdAt: Date.now(),
+                createdAt: opts.now ? opts.now() : Date.now(),
               }
             : undefined;
         void (async () => {

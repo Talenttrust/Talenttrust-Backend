@@ -414,6 +414,69 @@ describe('Idempotency-Key', () => {
     expect(response.status).toBe(401);
     expect(response.body.error).toBe('unauthorized');
   });
+
+  it('uses IDEMPOTENCY_TTL_MS to expire response snapshots', async () => {
+    process.env.IDEMPOTENCY_TTL_MS = '1000';
+    let now = 10_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const configuredStore = new EscrowStore();
+      const configuredApp = createApp(configuredStore);
+      const { body: c } = await create(configuredApp, [200]).expect(201);
+      const url = `/api/v1/contracts/${c.id}/deposit`;
+      await request(configuredApp).post(url).set('Idempotency-Key', 'ttl-key').send({ amount: 50 }).expect(200);
+      now += 1001;
+      await request(configuredApp).post(url).set('Idempotency-Key', 'ttl-key').send({ amount: 50 }).expect(200);
+      expect(configuredStore.get(c.id).fundedAmount).toBe(100);
+    } finally {
+      delete process.env.IDEMPOTENCY_TTL_MS;
+    }
+  });
+
+  it('uses IDEMPOTENCY_MAX_ENTRIES to evict older response snapshots', async () => {
+    process.env.IDEMPOTENCY_MAX_ENTRIES = '1';
+    try {
+      const configuredApp = createApp(new EscrowStore());
+      const first = await create(configuredApp).set('Idempotency-Key', 'capacity-1').expect(201);
+      await create(configuredApp).set('Idempotency-Key', 'capacity-2').expect(201);
+      const retry = await create(configuredApp).set('Idempotency-Key', 'capacity-1').expect(201);
+      expect(retry.body.id).not.toBe(first.body.id);
+      expect(retry.headers['idempotent-replayed']).toBeUndefined();
+    } finally {
+      delete process.env.IDEMPOTENCY_MAX_ENTRIES;
+    }
+  });
+
+  it.each([
+    ['IDEMPOTENCY_TTL_MS', '0'],
+    ['IDEMPOTENCY_TTL_MS', 'invalid'],
+    ['IDEMPOTENCY_MAX_ENTRIES', '-1'],
+    ['IDEMPOTENCY_MAX_ENTRIES', '1.5'],
+  ])('fails fast when %s is invalid', (name, value) => {
+    process.env[name] = value;
+    try {
+      expect(() => createApp(new EscrowStore())).toThrow(`Invalid ${name}`);
+    } finally {
+      delete process.env[name];
+    }
+  });
+
+  it('uses the injected clock for stored createdAt values', async () => {
+    const store = new MemoryIdempotencyStore();
+    const set = jest.spyOn(store, 'set');
+    const a = express();
+    a.use(express.json());
+    a.use(idempotency(store, { now: () => 1234 }));
+    a.post('/json', (_req, res) => res.status(201).json({ ok: true }));
+    a.delete('/empty', (_req, res) => res.status(204).end());
+
+    await request(a).post('/json').set('Idempotency-Key', 'json-key').expect(201);
+    await request(a).delete('/empty').set('Idempotency-Key', 'empty-key').expect(204);
+
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(set.mock.calls[0][1].createdAt).toBe(1234);
+    expect(set.mock.calls[1][1].createdAt).toBe(1234);
+  });
 });
 
 describe('MemoryIdempotencyStore', () => {

@@ -259,6 +259,8 @@ export function createApp(
   const chainClient = () => (chainReadClient ??= new SorobanChainReadClient());
   const chainReadTtl = envInt('CHAIN_READ_TTL_MS', { default: config.chainReadTtlMs, allowZero: true });
   const chainCache = new ChainReadCache(chainReadTtl);
+  const idempotencyTtlMs = envInt('IDEMPOTENCY_TTL_MS', { default: config.idempotencyTtlMs });
+  const idempotencyMaxEntries = envInt('IDEMPOTENCY_MAX_ENTRIES', { default: config.idempotencyMaxEntries });
   const chainStatus = () => (chainStatusReader ??= createStellarChainReader());
   /** 503 for mutations whose Soroban counterparts call require_not_paused. */
   const requireNotPaused = createRequireNotPaused(pauseGuard);
@@ -547,7 +549,7 @@ export function createApp(
   };
   v1.use(['/auth', '/disputes', '/webhook-subscriptions'], noStore);
   v1.use(
-    idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(), {
+    idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(idempotencyTtlMs, idempotencyMaxEntries), {
       required: options.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
       authSecret: auth.secret,
       now: auth.now,

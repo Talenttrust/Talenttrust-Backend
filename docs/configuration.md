@@ -1,7 +1,22 @@
 # Configuration
 
 This document describes environment-variable configuration for the TalentTrust
-backend. It currently focuses on the queue retry policy overrides.
+backend.
+
+## Idempotency storage
+
+The default in-memory idempotency store retains successful response snapshots
+for retries. Configure its retention window and capacity with:
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `IDEMPOTENCY_TTL_MS` | `86400000` (24 hours) | Positive integer TTL in milliseconds. Entries older than this are expired. |
+| `IDEMPOTENCY_MAX_ENTRIES` | `10000` | Positive integer maximum number of response snapshots retained. The least-recently-used entry is evicted when the cap is exceeded. |
+
+Both values must be positive integers. Invalid values fail fast when the app is
+created. Setting `IDEMPOTENCY_MAX_ENTRIES` lower than the deployment's retry
+volume reduces memory use but can allow retries to be applied again after older
+keys are evicted.
 
 ## Retry policy overrides
 
