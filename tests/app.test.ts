@@ -658,6 +658,70 @@ describe('unfunded contract edits and withdrawal', () => {
     expect(revisions.body[0].revision).toBe(3);
     expect(revisions.body[49].revision).toBe(52);
   });
+
+  it('skips version/revision bump, event emission, and audit entry on no-op PATCH', async () => {
+    const store = new EscrowStore();
+    const localApp = createApp(store);
+    const events: unknown[] = [];
+    store.events.on((event) => {
+      if (event.eventType === 'contract.updated') events.push(event);
+    });
+
+    const created = await request(localApp)
+      .post('/api/v1/contracts')
+      .send({
+        client: 'GCLIENT',
+        freelancer: 'GFREELANCER',
+        title: 'Original terms',
+        milestones: [{ title: 'Design', amount: 100 }, { title: 'Build', amount: 200 }],
+      })
+      .expect(201);
+
+    const contractPath = `/api/v1/contracts/${created.body.id}`;
+    const initialGet = await request(localApp).get(contractPath).expect(200);
+    const initialEtag = initialGet.headers.etag;
+    const initialAuditCount = store.audit.getContractHistory(created.body.id).data.length;
+
+    // No-op PATCH with identical title
+    const noopTitle = await request(localApp)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Original terms' })
+      .expect(200);
+    expect(noopTitle.headers.etag).toBe(initialEtag);
+    expect(noopTitle.body.version).toBe(created.body.version);
+    expect(noopTitle.body.revision).toBe(created.body.revision);
+
+    // No-op PATCH with identical milestones
+    const noopMilestones = await request(localApp)
+      .patch(contractPath)
+      .send({
+        client: 'GCLIENT',
+        milestones: [{ title: 'Design', amount: 100 }, { title: 'Build', amount: 200 }],
+      })
+      .expect(200);
+    expect(noopMilestones.headers.etag).toBe(initialEtag);
+    expect(noopMilestones.body.version).toBe(created.body.version);
+    expect(noopMilestones.body.revision).toBe(created.body.revision);
+
+    // No empty revision entry, no contract.updated event, no audit entry
+    const revisionsAfterNoop = await request(localApp).get(`${contractPath}/revisions`).expect(200);
+    expect(revisionsAfterNoop.body).toEqual([]);
+    expect(events).toHaveLength(0);
+    expect(store.audit.getContractHistory(created.body.id).data).toHaveLength(initialAuditCount);
+
+    // A real change still bumps version/revision, emits event, and records audit
+    const realEdit = await request(localApp)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Updated terms' })
+      .expect(200);
+    expect(realEdit.headers.etag).not.toBe(initialEtag);
+    expect(realEdit.body.version).toBe(created.body.version + 1);
+    expect(realEdit.body.revision).toBe(created.body.revision + 1);
+    const revisionsAfterEdit = await request(localApp).get(`${contractPath}/revisions`).expect(200);
+    expect(revisionsAfterEdit.body).toHaveLength(1);
+    expect(events).toHaveLength(1);
+    expect(store.audit.getContractHistory(created.body.id).data).toHaveLength(initialAuditCount + 1);
+  });
 });
 
 describe('SEED_DEMO_DATA switch', () => {
