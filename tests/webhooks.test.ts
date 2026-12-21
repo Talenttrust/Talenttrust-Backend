@@ -896,5 +896,35 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
     const result = await manager.processDue(Date.now() - 10_000);
     expect(result.processed).toBe(0);
   });
+
+  it('sends byte-identical bodies for inline and queued delivery attempts', async () => {
+    const bodies: string[] = [];
+    const statuses = [500, 200];
+    const client = jest.fn(async (_url: URL, body: string) => {
+      bodies.push(body);
+      return { statusCode: statuses.shift() ?? 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', { contract: { id: 42, client: 'GCLIENT', freelancer: 'GFREELANCER' } });
+
+    await waitFor(() => bodies.length === 1);
+    const pending = manager.history(created.subscription.id)[0];
+    expect(pending.status).toBe('pending');
+
+    const dueAt = new Date(pending.nextAttemptAt!).getTime() + 1000;
+    const result = await manager.processDue(dueAt);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(Buffer.from(bodies[1], 'utf8')).toEqual(Buffer.from(bodies[0], 'utf8'));
+  });
 });
 
