@@ -47,6 +47,7 @@ Returns the public subscription fields plus `secret` (returned only on creation 
     "contractIds": [1, 2]
   },
   "active": true,
+  "consecutiveFailures": 0,
   "createdAt": "2026-07-26T10:00:00.000Z",
   "updatedAt": "2026-07-26T10:00:00.000Z",
   "secret": "whsec_..."
@@ -71,7 +72,7 @@ Updates an existing subscription. All fields are optional:
 | --- | --- | --- |
 | `url` | `string` | Re-validated with `validateWebhookUrl`. |
 | `events` / `eventType` | `string[] \| string` | Replaces subscribed event types. |
-| `active` | `boolean` | Enables or pauses event delivery. |
+| `active` | `boolean` | Enables or pauses event delivery. Setting `true` re-enables an automatically disabled subscription, resets `consecutiveFailures`, and clears `disabledReason`. |
 | `filter` | `object \| null` | Replaces the filter, or removes it when set to `null`. |
 
 **Response (`200 OK`):** Updated `WebhookSubscriptionPublic`.
@@ -187,6 +188,7 @@ Receivers can verify signatures using `verifyWebhookSignature(secret, headers, r
   - `408`, `425`, `429`, `5xx`, timeouts, and network/DNS errors: retried until `maxAttempts` is reached, then marked `failed`.
 - **Backoff:** Exponential delay `min(30000, 1000 * 2^(attempt - 1))` ms with ±10% jitter. If the receiver returns a numeric non-negative `Retry-After` header (seconds), that value is used instead, capped at `30000` ms.
 - **Bounded history:** `WebhookManager` retains up to `1000` delivery records (`maxHistory`) in memory and evicts the oldest records when the cap is exceeded.
+- **Automatic disable:** After `WEBHOOK_DISABLE_AFTER_FAILURES` consecutive finally-failed deliveries (default `20`), the subscription becomes inactive, `disabledReason` is set to `"consecutive_failures"`, and a warning is logged. A success resets `consecutiveFailures`. Set `WEBHOOK_DISABLE_AFTER_FAILURES=0` to disable this feature.
 
 ## Related Documentation
 

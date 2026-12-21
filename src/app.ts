@@ -254,7 +254,7 @@ export function createApp(
   };
   /** Dispute queue: ADMIN_READ_TOKEN bearer or a scoped API key with `admin:read`. */
   const requireAdminRead = createRequireAdminRead(apiKeys, apiKeyAuthOptions);
-  const webhooks = new WebhookManager(store.events);
+  const webhooks = new WebhookManager(store.events, { disableAfterFailures: config.webhookDisableAfterFailures });
   let chainReadClient: ChainReadClient | undefined = isChainReadClient(second) ? second : deps.chainReadClient;
   const chainClient = () => (chainReadClient ??= new SorobanChainReadClient());
   const chainReadTtl = envInt('CHAIN_READ_TTL_MS', { default: config.chainReadTtlMs, allowZero: true });
