@@ -36,6 +36,24 @@ export const WEBHOOK_DELIVERY_STATUSES: readonly WebhookDeliveryStatus[] = ['pen
 
 export const DEFAULT_WEBHOOK_HISTORY_LIMIT = 50;
 export const MAX_WEBHOOK_HISTORY_LIMIT = 100;
+export const DEFAULT_WEBHOOK_PROCESS_LIMIT = 100;
+export const DEFAULT_WEBHOOK_TIME_BUDGET_MS = 8000;
+export const DEFAULT_WEBHOOK_CONCURRENCY = 4;
+
+export interface ProcessDueOptions {
+  now?: number;
+  limit?: number;
+  timeBudgetMs?: number;
+  concurrency?: number;
+}
+
+export interface ProcessDueResult {
+  processed: number;
+  succeeded: number;
+  failed: number;
+  remaining: number;
+  timedOut: boolean;
+}
 
 export interface WebhookDelivery {
   id: string;
@@ -584,8 +602,12 @@ export class WebhookManager {
     this.trimHistory();
   }
 
-  async processDue(now?: number): Promise<{ processed: number; succeeded: number; failed: number }> {
-    const currentNow = now ?? this.now();
+  async processDue(optionsOrNow?: number | ProcessDueOptions): Promise<ProcessDueResult> {
+    const options: ProcessDueOptions = typeof optionsOrNow === 'number' ? { now: optionsOrNow } : (optionsOrNow ?? {});
+    const currentNow = options.now ?? this.now();
+    const limit = Math.max(1, options.limit ?? DEFAULT_WEBHOOK_PROCESS_LIMIT);
+    const timeBudgetMs = Math.max(0, options.timeBudgetMs ?? DEFAULT_WEBHOOK_TIME_BUDGET_MS);
+    const concurrency = Math.max(1, options.concurrency ?? DEFAULT_WEBHOOK_CONCURRENCY);
     const dueDeliveries: WebhookDeliveryRecord[] = [];
 
     for (const delivery of this.deliveries.values()) {
@@ -598,10 +620,24 @@ export class WebhookManager {
       }
     }
 
+    // Oldest due deliveries go first (tie-break by creation time).
+    dueDeliveries.sort((a, b) => {
+      const dueDiff = new Date(a.nextAttemptAt!).getTime() - new Date(b.nextAttemptAt!).getTime();
+      if (dueDiff !== 0) return dueDiff;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+
+    const batch = dueDeliveries.slice(0, limit);
+    const pending = [...batch];
+    const inFlightSubscriptions = new Set<string>();
+    const deadline = this.now() + timeBudgetMs;
+
+    let processed = 0;
     let succeeded = 0;
     let failed = 0;
+    let timedOut = false;
 
-    for (const record of dueDeliveries) {
+    const deliverOne = async (record: WebhookDeliveryRecord): Promise<void> => {
       record.attempts += 1;
       record.updatedAt = new Date(this.now()).toISOString();
       let retryAfterMs: number | undefined;
@@ -638,7 +674,7 @@ export class WebhookManager {
           record.status = 'success';
           record.nextAttemptAt = null;
           succeeded += 1;
-          continue;
+          return;
         }
 
         record.lastError = `HTTP ${response.statusCode}`;
@@ -647,7 +683,7 @@ export class WebhookManager {
           record.status = 'failed';
           record.nextAttemptAt = null;
           failed += 1;
-          continue;
+          return;
         }
         retryAfterMs = response.retryAfterMs;
       } catch (error) {
@@ -664,10 +700,42 @@ export class WebhookManager {
         record.nextAttemptAt = null;
         failed += 1;
       }
+    };
+
+    if (pending.length > 0) {
+      await new Promise<void>((resolve) => {
+        let active = 0;
+
+        const pump = () => {
+          while (active < concurrency && pending.length > 0 && !timedOut) {
+            if (this.now() >= deadline) {
+              timedOut = true;
+              break;
+            }
+            const nextIdx = pending.findIndex((item) => !inFlightSubscriptions.has(item.subscriptionId));
+            if (nextIdx === -1) break;
+            const [record] = pending.splice(nextIdx, 1);
+            inFlightSubscriptions.add(record.subscriptionId);
+            active += 1;
+            processed += 1;
+            void deliverOne(record).finally(() => {
+              inFlightSubscriptions.delete(record.subscriptionId);
+              active -= 1;
+              pump();
+            });
+          }
+          if (active === 0 && (pending.length === 0 || timedOut)) {
+            resolve();
+          }
+        };
+
+        pump();
+      });
     }
 
     this.trimHistory();
-    return { processed: dueDeliveries.length, succeeded, failed };
+    const remaining = dueDeliveries.length - processed;
+    return { processed, succeeded, failed, remaining, timedOut };
   }
 
   startRetryRunner(intervalMs: number): { stop: () => void } {
