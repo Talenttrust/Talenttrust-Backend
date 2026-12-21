@@ -167,7 +167,13 @@ export const UpdateTemplateBody = z
     { message: TEMPLATE_RULES.updateNoMix, path: ['milestones'] },
   );
 
-export const TemplateOwnerQuery = z.object({ owner: z.string().min(1) }).strict();
+export const TemplateOwnerQuery = z
+  .object({
+    owner: z.string().min(1),
+    limit: z.string().optional().meta({ description: 'Page size (1–100, default 20)' }),
+    cursor: z.string().optional().meta({ description: 'Opaque cursor from a previous page.nextCursor' }),
+  })
+  .strict();
 
 export const DeleteTemplateBody = z.object({ owner: z.string().min(1) }).strict();
 

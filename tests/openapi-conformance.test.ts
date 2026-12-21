@@ -466,9 +466,13 @@ describe('request schemas match their zod validators', () => {
     expect(ListQuery.safeParse({ nope: '1' }).success).toBe(false);
   });
 
-  it('documents GET /templates owner from TemplateOwnerQuery', () => {
+  it('documents GET /templates query params from TemplateOwnerQuery', () => {
     const params = operation('get', '/api/v1/templates')?.parameters ?? [];
-    expect(params).toEqual([{ name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } }]);
+    expect(params).toEqual([
+      { name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } },
+      { name: 'limit', in: 'query', required: false, schema: { type: 'string', description: 'Page size (1–100, default 20)' } },
+      { name: 'cursor', in: 'query', required: false, schema: { type: 'string', description: 'Opaque cursor from a previous page.nextCursor' } },
+    ]);
     expect(TemplateOwnerQuery.safeParse({ owner: '' }).success).toBe(false);
   });
 });
