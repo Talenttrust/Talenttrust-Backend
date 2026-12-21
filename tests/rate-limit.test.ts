@@ -75,6 +75,133 @@ describe('RateLimiter unit', () => {
     expect(limiter.clientCount('default')).toBe(3);
   });
 
+  it('keeps a throttled key throttled after three new keys arrive with maxClients 3', () => {
+    let t = 0;
+    const limiter = new RateLimiter({
+      limits: { default: 2, auth: 2, tx: 2, chain: 2 },
+      windowMs: 60_000,
+      maxClients: 3,
+      now: () => t,
+    });
+
+    // Exhaust budget for 'throttled'
+    expect(limiter.check('default', 'throttled').allowed).toBe(true);
+    expect(limiter.check('default', 'throttled').allowed).toBe(true);
+    expect(limiter.check('default', 'throttled').allowed).toBe(false);
+
+    // Three new keys arrive, filling and overflowing the map
+    expect(limiter.check('default', 'k1').allowed).toBe(true);
+    expect(limiter.check('default', 'k2').allowed).toBe(true);
+    expect(limiter.check('default', 'k3').allowed).toBe(true);
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // The throttled key must still be throttled
+    expect(limiter.check('default', 'throttled').allowed).toBe(false);
+  });
+
+  it('reclaims expired buckets before evicting any live bucket', () => {
+    let t = 0;
+    const limiter = new RateLimiter({
+      limits: { default: 5, auth: 5, tx: 5, chain: 5 },
+      windowMs: 1000,
+      maxClients: 3,
+      now: () => t,
+    });
+
+    // 'expired' starts at t=0
+    limiter.check('default', 'expired');
+
+    // 'live1' and 'live2' start at t=500 with higher counts
+    t = 500;
+    limiter.check('default', 'live1');
+    limiter.check('default', 'live1');
+    limiter.check('default', 'live2');
+    limiter.check('default', 'live2');
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // At t=1100, 'expired' is past its window while 'live1' and 'live2' are still active
+    t = 1100;
+    expect(limiter.check('default', 'newKey').allowed).toBe(true);
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // 'live1' and 'live2' must have retained their counts (remaining should be 2, not 4)
+    expect(limiter.check('default', 'live1').remaining).toBe(2);
+    expect(limiter.check('default', 'live2').remaining).toBe(2);
+  });
+
+  it('evicts the lowest-count non-throttled bucket when full with no expired buckets', () => {
+    let t = 0;
+    const limiter = new RateLimiter({
+      limits: { default: 5, auth: 5, tx: 5, chain: 5 },
+      windowMs: 60_000,
+      maxClients: 3,
+      now: () => t,
+    });
+
+    // 'high' has count 4, 'low' has count 1, 'mid' has count 3
+    for (let i = 0; i < 4; i++) limiter.check('default', 'high');
+    limiter.check('default', 'low');
+    for (let i = 0; i < 3; i++) limiter.check('default', 'mid');
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // Inserting 'fourth' should evict 'low' (lowest count), preserving 'high' and 'mid'
+    expect(limiter.check('default', 'fourth').allowed).toBe(true);
+    expect(limiter.clientCount('default')).toBe(3);
+    expect(limiter.check('default', 'high').remaining).toBe(0);
+    expect(limiter.check('default', 'mid').remaining).toBe(1);
+  });
+
+  it('denies new keys when all tracked buckets are throttled', () => {
+    let t = 0;
+    const limiter = new RateLimiter({
+      limits: { default: 1, auth: 1, tx: 1, chain: 1 },
+      windowMs: 60_000,
+      maxClients: 3,
+      now: () => t,
+    });
+
+    limiter.check('default', 'a');
+    limiter.check('default', 'b');
+    limiter.check('default', 'c');
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // All three keys are at their limit; a 4th key must be denied and map stays bounded
+    const denied = limiter.check('default', 'd');
+    expect(denied.allowed).toBe(false);
+    expect(denied.retryAfter).toBeGreaterThan(0);
+    expect(limiter.clientCount('default')).toBe(3);
+
+    // Original keys remain throttled
+    expect(limiter.check('default', 'a').allowed).toBe(false);
+    expect(limiter.check('default', 'b').allowed).toBe(false);
+    expect(limiter.check('default', 'c').allowed).toBe(false);
+  });
+
+  it('supports onFull: deny strategy without evicting active buckets', () => {
+    let t = 0;
+    const limiter = new RateLimiter({
+      limits: { default: 5, auth: 5, tx: 5, chain: 5 },
+      windowMs: 1000,
+      maxClients: 2,
+      onFull: 'deny',
+      now: () => t,
+    });
+
+    expect(limiter.check('default', 'a').allowed).toBe(true);
+    expect(limiter.check('default', 'b').allowed).toBe(true);
+    expect(limiter.clientCount('default')).toBe(2);
+
+    // Map is full and no buckets are expired -> 'c' is denied
+    const denied = limiter.check('default', 'c');
+    expect(denied.allowed).toBe(false);
+    expect(limiter.clientCount('default')).toBe(2);
+
+    // Once buckets expire, 'c' is allowed and expired entries are reclaimed
+    t = 1001;
+    expect(limiter.check('default', 'c').allowed).toBe(true);
+    expect(limiter.clientCount('default')).toBe(1);
+  });
+
   it('evictStale removes expired buckets', () => {
     let t = 0;
     const limiter = new RateLimiter({ limits: { default: 5, auth: 5, tx: 5, chain: 5 }, windowMs: 1000, now: () => t });
