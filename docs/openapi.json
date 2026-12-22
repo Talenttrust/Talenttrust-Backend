@@ -7395,6 +7395,7 @@
           "Contracts"
         ],
         "summary": "Link an API contract to an on-chain Soroban escrow",
+        "description": "Requires wallet auth when enabled (401 without a valid bearer token). The authenticated address must be the contract client: a token for the freelancer or a stranger returns 403 `forbidden`. Uses the chain rate limit policy (429 `chain_rate_limited` once the chain budget is spent).",
         "parameters": [
           {
             "name": "id",
@@ -7442,6 +7443,36 @@
           },
           "400": {
             "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated caller is not the required party for this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "404": {
             "description": "API contract or on-chain contract not found",
@@ -7497,6 +7528,21 @@
           "422": {
             "$ref": "#/components/responses/IdempotencyKeyReused"
           },
+          "429": {
+            "description": "chain_rate_limited — the chain read rate limit budget is spent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected error (internal_error)",
             "content": {
@@ -7527,7 +7573,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/contracts/{id}/parity": {
@@ -7536,6 +7587,7 @@
           "Contracts"
         ],
         "summary": "Check state parity between API contract and linked on-chain escrow",
+        "description": "Uses the chain rate limit policy (429 `chain_rate_limited` once the chain budget is spent).",
         "parameters": [
           {
             "name": "id",
@@ -7601,6 +7653,21 @@
           },
           "409": {
             "description": "Contract is not linked to an on-chain escrow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "chain_rate_limited — the chain read rate limit budget is spent",
             "content": {
               "application/json": {
                 "schema": {

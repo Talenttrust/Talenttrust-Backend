@@ -1127,8 +1127,10 @@ export class EscrowStore {
     id: number,
     escrowIdRaw: unknown,
     chainReader: import('./chain').ChainReader,
+    caller?: string,
   ): Promise<EscrowContract> {
     const c = this.getInternal(id);
+    this.requireClient(c, caller, 'link escrow');
     if (typeof escrowIdRaw !== 'string' || !escrowIdRaw.trim()) {
       throw new HttpError(400, 'invalid_escrow_id', 'escrowId must be a non-empty string');
     }

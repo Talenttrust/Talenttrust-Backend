@@ -11,6 +11,10 @@ import {
   SorobanRpcChainReader,
 } from '../src/chain';
 import { RpcTransport } from '../src/stellar/rpc';
+import { RateLimiter } from '../src/rateLimit';
+import { issueWalletToken } from '../src/auth/jwt';
+
+const AUTH_SECRET = 'test-secret-must-be-at-least-32-bytes-long!!!';
 
 const DEFAULT_TOKEN = 'CDEMOTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
@@ -548,6 +552,96 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(unlinked.body.data.length).toBe(1);
       expect(unlinked.body.data[0].id).toBe(c2.id);
     });
+  });
+});
+
+describe('Link auth and chain rate limit', () => {
+  const client = 'GCLIENT11111111111111111111111111111111111111111111111111';
+  const freelancer = 'GFREELANCER111111111111111111111111111111111111111111111';
+  const stranger = 'GSTRANGER1111111111111111111111111111111111111111111111';
+  const escrowId = 'AUTH1';
+
+  function setup() {
+    const store = new EscrowStore();
+    const fakeChain = new FakeChainReader();
+    const contract = store.create({
+      client,
+      freelancer,
+      token: DEFAULT_TOKEN,
+      milestones: [{ amount: 500 }],
+    });
+    fakeChain.escrows.set(escrowId, {
+      client,
+      freelancer,
+      token: DEFAULT_TOKEN,
+      totalAmount: '500',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '500', released: false }],
+      reputationIssued: false,
+    });
+    return { store, fakeChain, contract };
+  }
+
+  it('requires a wallet token to link when auth is enforced', async () => {
+    const { store, fakeChain, contract } = setup();
+    const app = createApp({ store, chainReader: fakeChain, authSecret: AUTH_SECRET });
+
+    const res = await request(app)
+      .post(`/api/v1/contracts/${contract.id}/link`)
+      .send({ escrowId });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('unauthorized');
+  });
+
+  it('returns 403 forbidden for a freelancer or stranger token', async () => {
+    const { store, fakeChain, contract } = setup();
+    const app = createApp({ store, chainReader: fakeChain, authSecret: AUTH_SECRET });
+
+    for (const address of [freelancer, stranger]) {
+      const token = issueWalletToken(address, AUTH_SECRET).token;
+      const res = await request(app)
+        .post(`/api/v1/contracts/${contract.id}/link`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ escrowId });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('forbidden');
+    }
+    expect(store.get(contract.id).chain).toBeUndefined();
+  });
+
+  it('links with the client token', async () => {
+    const { store, fakeChain, contract } = setup();
+    const app = createApp({ store, chainReader: fakeChain, authSecret: AUTH_SECRET });
+    const token = issueWalletToken(client, AUTH_SECRET).token;
+
+    const res = await request(app)
+      .post(`/api/v1/contracts/${contract.id}/link`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ escrowId });
+    expect(res.status).toBe(200);
+    expect(res.body.chain.escrowId).toBe(escrowId);
+  });
+
+  it('applies the chain rate limit to link and parity', async () => {
+    const { store, fakeChain, contract } = setup();
+    const rateLimiter = new RateLimiter({
+      limits: { default: 1000, auth: 1000, tx: 1000, chain: 2 },
+      windowMs: 60_000,
+    });
+    const app = createApp({ store, chainReader: fakeChain, rateLimiter });
+
+    await request(app).post(`/api/v1/contracts/${contract.id}/link`).send({ escrowId }).expect(200);
+    await request(app).get(`/api/v1/contracts/${contract.id}/parity`).expect(200);
+
+    const limitedParity = await request(app).get(`/api/v1/contracts/${contract.id}/parity`).expect(429);
+    expect(limitedParity.body.error).toBe('chain_rate_limited');
+    const limitedLink = await request(app)
+      .post(`/api/v1/contracts/${contract.id}/link`)
+      .send({ escrowId: 'AUTH2' })
+      .expect(429);
+    expect(limitedLink.body.error).toBe('chain_rate_limited');
   });
 });
 

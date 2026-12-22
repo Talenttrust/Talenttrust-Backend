@@ -828,7 +828,7 @@ export function createApp(
     res.on('close', closeStream);
   });
   const cursorSecret = resolveCursorSecret({ authSecret: deps.authSecret, logger });
-  const contractRouteDeps = { store, eventStore, chainReader, requireAuth, requireNotPaused, requireResolveKey, maybeAttachReceipt, receiptManager, getOrigin, cursorSecret, wrapFn: wrap, jsonBody: jsonObjectBody, validateFn: validate } as const;
+  const contractRouteDeps = { store, eventStore, chainReader, allowChainRead, requireAuth, requireNotPaused, requireResolveKey, maybeAttachReceipt, receiptManager, getOrigin, cursorSecret, wrapFn: wrap, jsonBody: jsonObjectBody, validateFn: validate } as const;
   v1.use(createContractsRouter({ segment: 'actions', ...contractRouteDeps }));
   v1.get('/stats', wrap(() => store.stats()));
   v1.use(createContractsRouter({ segment: 'main1', ...contractRouteDeps }));
