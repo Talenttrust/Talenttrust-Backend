@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import { AuditStore, type AuditSnapshot } from './audit';
 import {
   EscrowStore,
+  LIST_STATUSES,
   type ChainInfo,
   type ContractRevision,
   type ContractStatus,
@@ -399,6 +400,9 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
       };
     });
 
+    if (!LIST_STATUSES.includes(raw.status as ContractStatus)) {
+      throw new Error(`Corrupt snapshot: contracts[${idx}].status has unknown value "${String(raw.status)}"`);
+    }
     return {
       id: assertPositiveInt(raw.id, `contracts[${idx}].id`),
       title: String(raw.title),
@@ -448,6 +452,9 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
       };
     });
 
+    if (raw.mode !== 'fixed' && raw.mode !== 'percent') {
+      throw new Error(`Corrupt snapshot: templates[${idx}].mode has unknown value "${String(raw.mode)}"`);
+    }
     return {
       id: assertPositiveInt(raw.id, `templates[${idx}].id`),
       owner: String(raw.owner),
@@ -460,6 +467,49 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
       updatedAt: String(raw.updatedAt),
     };
   });
+
+  // Reject duplicate contract ids.
+  const contractIdsSeen = new Set<number>();
+  for (const c of contracts) {
+    if (contractIdsSeen.has(c.id)) {
+      throw new Error(`Corrupt snapshot: duplicate contract id ${c.id}`);
+    }
+    contractIdsSeen.add(c.id);
+  }
+
+  // Reject duplicate template ids.
+  const templateIdsSeen = new Set<number>();
+  for (const t of templates) {
+    if (templateIdsSeen.has(t.id)) {
+      throw new Error(`Corrupt snapshot: duplicate template id ${t.id}`);
+    }
+    templateIdsSeen.add(t.id);
+  }
+
+  // counters.nextId must be greater than every contract id.
+  const maxContractId = contracts.reduce((m, c) => Math.max(m, c.id), 0);
+  if (nextId <= maxContractId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextId (${nextId}) must be greater than every contract id (max ${maxContractId})`,
+    );
+  }
+
+  // counters.nextReviewId must be greater than every review id.
+  const rawReviews = snapshot.reviews as Array<{ id?: unknown }>;
+  const maxReviewId = rawReviews.reduce((m, r) => Math.max(m, typeof r?.id === 'number' ? r.id : 0), 0);
+  if (nextReviewId <= maxReviewId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextReviewId (${nextReviewId}) must be greater than every review id (max ${maxReviewId})`,
+    );
+  }
+
+  // counters.nextTemplateId must be greater than every template id.
+  const maxTemplateId = templates.reduce((m, t) => Math.max(m, t.id), 0);
+  if (nextTemplateId <= maxTemplateId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextTemplateId (${nextTemplateId}) must be greater than every template id (max ${maxTemplateId})`,
+    );
+  }
 
   const rawAudit = snapshot.audit;
   if (
