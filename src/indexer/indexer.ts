@@ -11,7 +11,7 @@ import { config, nonNegativeIntEnv } from '../config';
 import { getRpcServer } from '../stellar/server';
 import { StoreEventEmitter } from '../events';
 
-const RPC_RETENTION_LEDGERS = 17280;
+const RPC_RETENTION_SAFETY_MARGIN = 100;
 const DEFAULT_LIMIT = 100;
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_RUN_MS = 8000;
@@ -56,6 +56,10 @@ function resolveMaxPages(optionsMaxPages?: number): number {
     }
   }
   return DEFAULT_MAX_PAGES;
+}
+
+function envStartLedger(): number | undefined {
+  return nonNegativeIntEnv('INDEXER_START_LEDGER');
 }
 
 export class EventIndexer {
@@ -104,6 +108,9 @@ export class EventIndexer {
 
       while (pages < maxPages && Date.now() - startTime < timeBudgetMs) {
         const cursor = this.store.getCursor();
+        if (!cursor && envStartLedger() === undefined && this.latestLedger === 0) {
+          await this.getLatestLedger();
+        }
         const startLedger = this.getStartLedger();
 
         let response: any;
@@ -241,16 +248,20 @@ export class EventIndexer {
   }
 
   getStartLedger(): number {
-    const envStart = nonNegativeIntEnv('INDEXER_START_LEDGER');
+    const envStart = envStartLedger();
     if (envStart !== undefined) {
       return envStart;
     }
 
+    const retentionLedgers = config.indexerRetentionLedgers;
     if (this.latestLedger > 0) {
-      return Math.max(0, this.latestLedger - RPC_RETENTION_LEDGERS);
+      return Math.max(
+        1,
+        this.latestLedger - retentionLedgers + RPC_RETENTION_SAFETY_MARGIN,
+      );
     }
 
-    return 0;
+    return 1;
   }
 
   async getLatestLedger(): Promise<number> {

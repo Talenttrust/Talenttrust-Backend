@@ -121,6 +121,10 @@ export const config = {
   corsOrigins: process.env.CORS_ORIGINS || '',
   /** Poll interval for the long-running server's event indexer (0 = disabled; serverless uses the cron). */
   indexerIntervalMs: nonNegativeIntEnv('INDEXER_INTERVAL_MS', 0),
+  /** RPC ledger-retention window used to derive the first event indexer start ledger. */
+  get indexerRetentionLedgers(): number {
+    return envInt('INDEXER_RETENTION_LEDGERS', { default: 17280 });
+  },
   /** Retry interval for background webhook delivery runner (0 = disabled; serverless uses the cron). */
   webhookRetryIntervalMs: nonNegativeIntEnv('WEBHOOK_RETRY_INTERVAL_MS', 0),
   /** Consecutive finally-failed deliveries before disabling a webhook subscription (0 = never). */
