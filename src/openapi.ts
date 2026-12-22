@@ -1531,6 +1531,10 @@ const spec = {
       post: {
         tags: ['Contracts'],
         summary: 'Link an API contract to an on-chain Soroban escrow',
+        description:
+          'Requires wallet auth when enabled (401 without a valid bearer token). The authenticated address must be ' +
+          'the contract client: a token for the freelancer or a stranger returns 403 `forbidden`. ' +
+          'Uses the chain rate limit policy (429 `chain_rate_limited` once the chain budget is spent).',
         parameters: [idParam],
         requestBody: {
           required: true,
@@ -1543,6 +1547,7 @@ const spec = {
           409: errorResponse('Already linked, on-chain escrow taken, or parameters mismatch', {
             $ref: '#/components/schemas/ChainMismatchError',
           }),
+          429: errorResponse('chain_rate_limited — the chain read rate limit budget is spent'),
           503: errorResponse('Soroban RPC unavailable'),
         },
       },
@@ -1551,6 +1556,7 @@ const spec = {
       get: {
         tags: ['Contracts'],
         summary: 'Check state parity between API contract and linked on-chain escrow',
+        description: 'Uses the chain rate limit policy (429 `chain_rate_limited` once the chain budget is spent).',
         parameters: [idParam],
         responses: {
           200: {
@@ -1570,6 +1576,7 @@ const spec = {
           },
           404: errorResponse('Contract or on-chain escrow not found'),
           409: errorResponse('Contract is not linked to an on-chain escrow'),
+          429: errorResponse('chain_rate_limited — the chain read rate limit budget is spent'),
           503: errorResponse('Soroban RPC unavailable'),
         },
       },
@@ -2772,6 +2779,7 @@ const PROTECTED: Array<[string, string]> = [
   ['/api/v1/contracts/{id}/cancel', 'post'],
   ['/api/v1/contracts/{id}/reputation', 'post'],
   ['/api/v1/contracts/{id}/reviews', 'post'],
+  ['/api/v1/contracts/{id}/link', 'post'],
 ];
 
 /** Adds bearerAuth security plus 401/403 responses to every protected operation. */

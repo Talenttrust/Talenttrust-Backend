@@ -62,6 +62,7 @@ export interface ContractsRouterDeps {
   store: EscrowStore;
   eventStore: EventStore;
   chainReader: ChainReader;
+  allowChainRead: (req: Request, res: Response) => void;
   requireAuth: RequestHandler;
   requireNotPaused: RequestHandler;
   requireResolveKey: RequestHandler;
@@ -419,11 +420,23 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     );
     postObjectBody(
       '/contracts/:id/link',
+      requireAuth,
+      (req, res, next) => {
+        deps.allowChainRead(req, res);
+        next();
+      },
+      w(async (req) =>
+        publicContract(await store.linkEscrow(id(req), req.body?.escrowId, chainReader, callerOf(req))),
+      ),
       v({ params: IdParam, body: LinkEscrowBody }),
       w(async (req) => publicContract(await store.linkEscrow(Number(req.params.id), req.body.escrowId, chainReader))),
     );
     router.get(
       '/contracts/:id/parity',
+      (req, res, next) => {
+        deps.allowChainRead(req, res);
+        next();
+      },
       w(async (req) => store.checkParity(id(req), chainReader)),
     );
   };
