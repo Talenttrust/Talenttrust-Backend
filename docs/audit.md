@@ -87,6 +87,10 @@ Only operations that **succeed** append an entry. A failed request (4xx/5xx) lea
 
 The `changedFields` array lists the names of fields that were included in the PATCH body (`"title"`, `"milestones"`, or both). No field values are recorded to avoid leaking contract terms in the audit log.
 
+### Contract Timeline details
+
+`GET /api/v1/contracts/:id/timeline` exposes a filtered subset of each entry's `details` (see `safeFields` in [`src/routes/contracts.ts`](../src/routes/contracts.ts)). Only string, number, and boolean values are passed through, plus arrays of strings (field names only, never values). For `edit` entries the timeline therefore includes `details.changedFields` (e.g. `["title"]`) alongside `details.revision`. All other non-primitive details are dropped — for example, the `dispute` entry's `reason` is never exposed in the timeline.
+
 ### `extend_deadline` details
 
 `newDeadline` is the ISO-8601 timestamp the deadline was extended to. The previous deadline is visible in the `before` state snapshot if needed.

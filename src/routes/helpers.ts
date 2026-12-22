@@ -96,12 +96,25 @@ export function parseFields(req: Request) {
 
 // --- ETag caching and If-Match optimistic concurrency ---
 
-/** Strong entity tag for a contract: `"<id>-<version>"`. */
+/**
+ * Strong entity tag for a contract: `"<id>-<version>"`.
+ *
+ * Deliberately excludes `chain.status` and `chain.lastVerifiedAt` (observational
+ * parity metadata): read-only parity checks (`GET /contracts/:id/parity`) and
+ * background reconciliation must not invalidate a client's `If-Match` tag when
+ * contract terms and state have not changed.
+ */
 export function getContractEtag(contract: { id: number; version: number }): string {
   return `"${contract.id}-${contract.version}"`;
 }
 
-/** List entity tag: hash of every listed (id, version) pair plus the query string. */
+/**
+ * List entity tag: hash of every listed (id, version) pair plus the query string.
+ *
+ * Changes whenever any listed contract's `version` changes (on any contract state
+ * or term mutation) or the query string changes; observational parity checks do
+ * not bump `version` and therefore do not churn list ETags.
+ */
 export function getContractsListEtag(contracts: Array<{ id: number; version: number }>, queryString = ''): string {
   const pairs = contracts.map((c) => `${c.id}:${c.version}`).join(',');
   return `"${createHash('sha1').update(`${pairs}?${queryString}`).digest('hex')}"`;
@@ -217,6 +230,37 @@ export function parseCursorParam(cursor: unknown, sort: string, secret: string =
   return { sort, lastValue: String(obj.lastValue ?? ''), lastId: Number(obj.lastId ?? 0) };
 }
 
+function parseCreatedAtFilter(value: unknown, name: string): string {
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'invalid_query', `${name} must be an ISO-8601 date or date-time`);
+  }
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(value);
+  if (!match) throw new HttpError(400, 'invalid_query', `${name} must be an ISO-8601 date or date-time`);
+
+  const [, datePart, hour, minute, second, , offset] = match;
+  const date = new Date(`${datePart}T00:00:00.000Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== datePart) {
+    throw new HttpError(400, 'invalid_query', `${name} must be an ISO-8601 date or date-time`);
+  }
+  if (hour !== undefined) {
+    const offsetMatch = offset && /^[+-](\d{2}):(\d{2})$/.exec(offset);
+    if (
+      Number(hour) > 23 ||
+      Number(minute) > 59 ||
+      (second !== undefined && Number(second) > 59) ||
+      (offsetMatch && (Number(offsetMatch[1]) > 23 || Number(offsetMatch[2]) > 59))
+    ) {
+      throw new HttpError(400, 'invalid_query', `${name} must be an ISO-8601 date or date-time`);
+    }
+  }
+
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) {
+    throw new HttpError(400, 'invalid_query', `${name} must be an ISO-8601 date or date-time`);
+  }
+  return new Date(timestamp).toISOString();
+}
+
 export function parseFilters(q: Request['query']): QueryFilters {
   const f: QueryFilters = {};
   if (typeof q.status === 'string') {
@@ -232,8 +276,11 @@ export function parseFilters(q: Request['query']): QueryFilters {
     f.role = q.role;
   }
   if (typeof q.token === 'string') f.token = q.token;
-  if (typeof q.createdAfter === 'string') f.createdAfter = q.createdAfter;
-  if (typeof q.createdBefore === 'string') f.createdBefore = q.createdBefore;
+  if (q.createdAfter !== undefined) f.createdAfter = parseCreatedAtFilter(q.createdAfter, 'createdAfter');
+  if (q.createdBefore !== undefined) f.createdBefore = parseCreatedAtFilter(q.createdBefore, 'createdBefore');
+  if (f.createdAfter && f.createdBefore && f.createdAfter > f.createdBefore) {
+    throw new HttpError(400, 'invalid_query', 'createdAfter must be before or equal to createdBefore');
+  }
   if (q.linked === 'true') f.linked = true;
   else if (q.linked === 'false') f.linked = false;
   if (q.q !== undefined) {
@@ -391,29 +438,6 @@ export class ChainReadCache {
   }
 }
 
-export class ChainRateLimiter {
-  private readonly clients = new Map<string, { windowStarted: number; count: number }>();
-
-  constructor(
-    private readonly maxRequests = 60,
-    private readonly windowMs = 60_000,
-    private readonly maxClients = 1024,
-  ) {}
-
-  allow(key: string): boolean {
-    const now = Date.now();
-    const current = this.clients.get(key);
-    if (!current || now - current.windowStarted >= this.windowMs) {
-      while (this.clients.size >= this.maxClients) this.clients.delete(this.clients.keys().next().value as string);
-      this.clients.set(key, { windowStarted: now, count: 1 });
-      return true;
-    }
-    if (current.count >= this.maxRequests) return false;
-    current.count += 1;
-    return true;
-  }
-}
-
 export const chainIdParam = (raw: string): bigint => {
   if (!/^[1-9]\d*$/.test(raw)) throw new HttpError(400, 'invalid_chain_id', 'chainId must be a positive u64');
   const value = BigInt(raw);
@@ -461,6 +485,37 @@ export function createRequireAdminRead(apiKeys: ParsedApiKeys, options: ScopedAp
   };
 }
 
+/**
+ * Statement access guard: sets `Cache-Control: private, no-store` on all
+ * statement responses. When wallet auth is enforced (`authRequired`), allows
+ * either a scoped API key with `admin:read` (via `requireAdminRead`) or a
+ * wallet bearer token whose authenticated address matches `:address` (403
+ * `forbidden` otherwise, 401 when missing/invalid). Legacy unauthenticated
+ * mode (`!authRequired`) passes through unchanged.
+ */
+export function createRequireStatementAccess(deps: {
+  authRequired: boolean;
+  apiKeys: ParsedApiKeys;
+  requireAuth: RequestHandler;
+  requireAdminRead: RequestHandler;
+}): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!deps.authRequired) return next();
+    const presentedKey = extractApiKeyFromHeaders(req.headers as Record<string, string | string[] | undefined>);
+    if (deps.apiKeys.keys.length > 0 && presentedKey) {
+      return deps.requireAdminRead(req, res, next);
+    }
+    return deps.requireAuth(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      if (callerOf(req) !== req.params.address) {
+        return next(new HttpError(403, 'forbidden', 'Authenticated address must match requested party address'));
+      }
+      next();
+    });
+  };
+}
+
 export const requireCronSecret = (req: Request) => {
   const expected = process.env.CRON_SECRET;
   if (!expected) throw new HttpError(404, 'not_found', 'Cron endpoint is not configured');
@@ -494,6 +549,7 @@ export const rootApiInfo = {
         'GET  /errors/:code',
         'GET  /metrics',
         'GET  /.well-known/talenttrust-receipts.json',
+        'GET  /',
         'GET  /api/v1/chain',
         'GET  /api/v1/chain/contracts/:chainId',
         'GET  /api/v1/chain/reputation/:address',
@@ -547,5 +603,11 @@ export const rootApiInfo = {
         'GET/POST /api/cron/index-events',
         'GET  /api/v1/chain/events',
         'GET  /api/v1/chain/indexer',
+        'POST /api/v1/auth/logout',
+        'GET  /api/v1/contracts/:id/stream',
+        'GET  /api/v1/contracts/:id/timeline',
+        'POST /api/v1/webhook-subscriptions/:id/deliveries/:deliveryId/redeliver',
+        'GET/POST /api/cron/reconcile-parity',
+        'GET/POST /api/cron/deliver-webhooks',
       ],
 };

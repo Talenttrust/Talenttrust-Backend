@@ -1,164 +1,203 @@
 # Auth request lifecycle
 
-This guide traces the current backend auth flow from the moment an HTTP request arrives until the response is returned. The implementation is split across the Express router layer, validation middleware, auth middleware, service logic, and the SQLite persistence layer.
+This guide traces the wallet-signature authentication flow used by the backend,
+from requesting a challenge through exchanging a signed challenge for a bearer
+token and calling protected routes.
+
+The implementation lives in [src/app.ts](../src/app.ts),
+[src/auth/challenge.ts](../src/auth/challenge.ts),
+[src/auth/signature.ts](../src/auth/signature.ts),
+[src/auth/jwt.ts](../src/auth/jwt.ts), and
+[src/auth/middleware.ts](../src/auth/middleware.ts).
 
 ## High-level path
 
 ```mermaid
 flowchart LR
-  A[Client request] --> B[Router]
-  B --> C[Request validation]
-  C -->|invalid| D[400 validation_error]
-  C -->|valid| E{Auth endpoint or protected route?}
-
-  E -->|auth endpoint| F[Auth handler]
-  F --> G[AuthService]
-  G --> H[(SQLite users table)]
-  G --> I[Issue JWTs or rotate refresh tokens]
-  I --> J[200/201/401 response]
-
-  E -->|protected route| K[requireAuth]
-  K -->|unauthorized| L[401 unauthorized]
-  K -->|authorized| M[requirePermission]
-  M -->|forbidden| N[403 forbidden]
-  M -->|allowed| O[Controller / service]
-  O --> P[Repository]
-  P --> H
-  O --> Q[200/404/500 response]
+  A[Client: GET /api/v1/auth/challenge?address=G...] --> B[buildChallenge]
+  B --> C[200 challenge + expiresAt]
+  C --> D[Wallet signs challenge]
+  D --> E[POST /api/v1/auth/token]
+  E --> F[verifyChallenge HMAC/address/expiry]
+  F --> G[verifyChallengeSignature raw or SEP-53]
+  G -->|invalid| H[401 invalid_signature]
+  G -->|valid| I[consumeNonce + issueWalletToken]
+  I --> J[200 token + signatureScheme]
+  J --> K[Authorization: Bearer token]
+  K --> L[requireAuth middleware]
+  L -->|invalid/missing| M[401 unauthorized]
+  L -->|valid| N[Protected route handler]
 ```
 
-## 1. Request enters the router
+## 1. Challenge issuance
 
-The first stop is the route layer.
+`GET /api/v1/auth/challenge?address=<G...>` validates the Stellar public key
+and calls `buildChallenge(address, AUTH_SECRET, now)`.
 
-- Auth endpoints live in [src/routes/auth.routes.ts](src/routes/auth.routes.ts).
-- Protected resources such as contracts are mounted in [src/routes/contracts.routes.ts](src/routes/contracts.routes.ts).
+The challenge string has the form:
 
-For example:
+```text
+talenttrust-auth:<base64url(JSON payload)>.<hex HMAC-SHA256>
+```
 
-- `POST /auth/login` validates credentials and calls the auth service.
-- `POST /auth/logout` validates the caller with auth middleware before revoking the refresh token.
-- `GET /api/v1/contracts` passes through auth and permission middleware before the controller executes.
+where the payload contains:
 
-## 2. Validation runs before the handler
+```json
+{ "address": "G...", "nonce": "<16 random bytes as hex>", "iat": 0, "exp": 0, "aud": "talenttrust-api" }
+```
 
-Before business logic runs, the request is validated with Zod through [src/middleware/validate.middleware.ts](src/middleware/validate.middleware.ts).
+The HMAC binds the payload to `AUTH_SECRET`. The challenge is valid for 300
+seconds (`CHALLENGE_TTL_SECONDS`). Responses are sent with `Cache-Control:
+no-store` and `Pragma: no-cache`.
 
-The middleware:
+## 2. Signing the challenge
 
-- parses the request body, query, and params together,
-- replaces the request object with the validated values,
-- returns `400` with a structured `validation_error` response if the payload is invalid.
+The wallet signs the challenge with the ed25519 private key for `address` in
+one of two ways:
 
-The auth routes define explicit schemas for login, register, and refresh in [src/routes/auth.routes.ts](src/routes/auth.routes.ts). Those schemas enforce:
+- **Raw (`raw`)**: sign the exact UTF-8 bytes of the challenge string.
+  Supported for existing clients and test helpers.
 
-- email format and size,
-- password minimum length,
-- required fields for registration,
-- strict rejection of unknown keys.
+  ```ts
+  const signature = keypair.sign(Buffer.from(challenge, 'utf-8'));
+  ```
 
-## 3. Authentication middleware attaches the caller identity
+- **SEP-53 (`sep53`)**: sign the SEP-53 signed-message digest used by browser
+  wallets such as Freighter:
 
-For routes that require a signed-in user, the request passes through [src/middleware/authorization.ts](src/middleware/authorization.ts).
+  ```text
+  digest = SHA-256("Stellar Signed Message:\n" + challenge)
+  signature = keypair.sign(digest)
+  ```
 
-The middleware chain is:
+Both signatures are submitted base64-encoded in the `signature` field.
 
-1. `requireAuth`
-2. optionally `requireRole` or `requirePermission`
+## 3. Token exchange
 
-`requireAuth`:
+`POST /api/v1/auth/token` accepts a JSON body:
 
-- reads the `Authorization: Bearer <token>` header,
-- verifies the JWT using the centralized settings from [src/auth/jwtConfig.ts](src/auth/jwtConfig.ts),
-- rejects malformed, expired, or tampered tokens with `401`,
-- attaches a normalized user object to `req.user` when validation succeeds.
+```json
+{
+  "address": "G...",
+  "challenge": "talenttrust-auth:...",
+  "signature": "<base64 ed25519 signature>",
+  "signatureScheme": "raw"
+}
+```
 
-This is the key handoff point between “who is calling?” and “what are they allowed to do?”
+- `address`, `challenge`, and `signature` are required.
+- `signatureScheme` is optional. When present it must be `"raw"` or `"sep53"`
+  and restricts verification to that scheme. Invalid values return `400
+  invalid_signature_scheme`.
+- When `signatureScheme` is omitted both schemes are tried (`raw` first, then
+  `sep53`) and the matched scheme is reported in the token response as
+  `signatureScheme`.
 
-## 4. Authorization checks the user’s permissions
+The handler processes the request in this order:
 
-After authentication succeeds, a protected route may run `requirePermission` from [src/middleware/authorization.ts](src/middleware/authorization.ts).
+1. Validate the body fields.
+2. `verifyChallenge()` checks the challenge prefix/HMAC, payload shape,
+   address match, expiry, and replay cache.
+3. `verifyChallengeSignature()` verifies the ed25519 signature using
+   `src/auth/signature.ts` and returns `{ ok: true, scheme }` or `{ ok: false }`.
+4. On success `consumeNonce()` marks the nonce as used and
+   `issueWalletToken()` returns an HS256 JWT valid for at most 1 hour.
+5. The response is:
 
-That middleware:
+   ```json
+   {
+     "token": "<jwt>",
+     "tokenType": "Bearer",
+     "expiresAt": "2026-01-01T00:00:00.000Z",
+     "signatureScheme": "sep53"
+   }
+   ```
 
-- reads the authenticated user from `req.user`,
-- checks the permission matrix from [src/lib/authorization.ts](src/lib/authorization.ts),
-- returns `403` when the caller lacks access,
-- allows the handoff to the controller when the permission is granted.
+### Error responses
 
-For routes such as contracts, the owner lookup is resolved from the database before the permission check is finalized.
+| Status | Error | Cause |
+| ------ | ----- | ----- |
+| 400 | `invalid_address` | `address` is not a valid Stellar G-key |
+| 400 | `invalid_challenge` | `challenge` is missing |
+| 400 | `invalid_signature` | `signature` is missing |
+| 400 | `invalid_signature_scheme` | `signatureScheme` is not `raw` or `sep53` |
+| 401 | `invalid_challenge` | malformed challenge, bad HMAC, or address mismatch |
+| 401 | `challenge_expired` | challenge `exp` is in the past |
+| 401 | `challenge_replayed` | nonce already consumed in this process |
+| 401 | `invalid_signature` | signature does not verify for the requested/allowed scheme or wrong key |
+| 429 | `rate_limited` | auth rate-limit policy breached |
 
-## 5. The handler delegates to the auth service
+An incorrect `signatureScheme` restriction (e.g. `raw` with a SEP-53
+signature, or `sep53` with a raw signature) returns `401 invalid_signature`.
 
-The route handler itself is intentionally thin. It delegates the meaningful work to [src/services/auth.service.ts](src/services/auth.service.ts).
+## 4. Using the bearer token
 
-That service handles four core operations:
+Protected routes (contracts, transactions, etc.) pass through
+`createRequireAuth()` from `src/auth/middleware.ts`:
 
-- `register`: creates a user, hashes the password, issues tokens, and stores the refresh token hash.
-- `login`: verifies the submitted password against the stored hash, issues tokens, and stores the new refresh token hash.
-- `refresh`: verifies the refresh JWT, checks the hash against the database, rotates the token, and issues a new pair.
-- `logout`: clears the stored refresh token hash for the current user.
+- reads `Authorization: Bearer <jwt>`,
+- verifies the HS256 signature and claims with `verifyWalletToken()`,
+- checks the token's `jti` against the in-memory `TokenRevocationList`,
+- attaches the authenticated wallet address to the request for handlers.
 
-### Security behavior in the service
+`POST /api/v1/auth/logout` revokes the presented token's `jti` in the
+in-memory revocation list until the token's `exp`; other tokens for the same
+wallet stay valid.
 
-The auth service:
+## Process-local state
 
-- uses `scrypt` for password hashing,
-- uses `timingSafeEqual` for password comparison,
-- stores only a SHA-256 hash of the refresh token,
-- signs access tokens with the same algorithm that the middleware verifies.
+- Used challenge nonces are tracked in a bounded in-memory LRU cache; cross-
+  instance replay is bounded by the 5-minute challenge expiry.
+- Revoked token `jti` values are held in memory per process.
 
-## 6. Persistence happens in SQLite
+## 8. Pluggable wallet auth state store (`AuthStateStore`)
 
-The request eventually reaches the persistence layer through [src/db/database.ts](src/db/database.ts).
+For wallet-signature auth (`GET /api/v1/auth/challenge`, `POST /api/v1/auth/token`, and `POST /api/v1/auth/logout`), challenge nonces and revoked JWT `jti` entries are stored through the async `AuthStateStore` interface defined in [src/auth/revocation.ts](src/auth/revocation.ts):
 
-The database is opened once per process and schema migrations are applied by [src/db/migrations.ts](src/db/migrations.ts). The auth-related columns are added to the `users` table so the service can persist:
+```ts
+export interface AuthStateStore {
+  markNonceUsed(nonce: string, ttlMs: number): Promise<boolean>;
+  revoke(jti: string, untilMs: number): Promise<void>;
+  isRevoked(jti: string): Promise<boolean>;
+}
+```
 
-- `password_hash`
-- `refresh_token_hash`
+By default, `createApp()` instantiates `InMemoryAuthStateStore`, which keeps bounded in-memory LRU maps per process. On multi-instance or serverless deployments (such as Vercel), inject a shared `AuthStateStore` via `AppDeps.authStateStore` so challenge replay protection and logout revocations apply across all instances.
 
-That means the end-to-end lifecycle is:
+### Plugging in a Redis-style adapter
 
-1. request arrives,
-2. validation runs,
-3. auth middleware identifies the caller,
-4. the handler delegates to the auth service,
-5. the service reads or writes the `users` table,
-6. the response is returned to the client.
+No extra runtime dependency is required by the core package. Wrap your existing Redis client (`ioredis`, `node-redis`, Upstash REST, etc.) in an `AuthStateStore` adapter using atomic `SET ... NX PX` for nonces and `PXAT` for revocations:
 
-## 7. Request examples
+```ts
+import { createApp } from './app';
+import type { AuthStateStore } from './auth/revocation';
 
-### Login flow
+interface RedisLike {
+  set(key: string, value: string, ...args: (string | number)[]): Promise<string | null>;
+  exists(key: string): Promise<number>;
+}
 
-`POST /auth/login`
+export function createRedisAuthStateStore(redis: RedisLike, prefix = 'talenttrust:auth:'): AuthStateStore {
+  return {
+    async markNonceUsed(nonce: string, ttlMs: number): Promise<boolean> {
+      if (ttlMs <= 0) return true;
+      // Atomic check-and-set: returns 'OK' only on first write, null on replay.
+      const res = await redis.set(`${prefix}nonce:${nonce}`, '1', 'PX', ttlMs, 'NX');
+      return res === 'OK';
+    },
+    async revoke(jti: string, untilMs: number): Promise<void> {
+      if (untilMs <= Date.now()) return;
+      await redis.set(`${prefix}revoked:${jti}`, '1', 'PXAT', untilMs);
+    },
+    async isRevoked(jti: string): Promise<boolean> {
+      return (await redis.exists(`${prefix}revoked:${jti}`)) > 0;
+    },
+  };
+}
 
-- body validation runs first,
-- the route calls `AuthService.login`,
-- the service checks the stored password hash,
-- a new access/refresh token pair is issued,
-- the refresh token hash is written to SQLite.
+const app = createApp({
+  authStateStore: createRedisAuthStateStore(redisClient),
+});
+```
 
-### Protected resource flow
-
-`GET /api/v1/contracts`
-
-- validation checks the query string,
-- `requireAuth` verifies the bearer JWT,
-- `requirePermission` checks the role and ownership rules,
-- the controller/service reads contract data from the repository,
-- the repository reads from SQLite and returns the payload.
-
-## Summary
-
-The current auth lifecycle is a straight pipeline:
-
-- router → validation → auth/authorization middleware → handler/service → persistence → response.
-
-That sequence is implemented across the following files:
-
-- [src/routes/auth.routes.ts](src/routes/auth.routes.ts)
-- [src/middleware/validate.middleware.ts](src/middleware/validate.middleware.ts)
-- [src/middleware/authorization.ts](src/middleware/authorization.ts)
-- [src/services/auth.service.ts](src/services/auth.service.ts)
-- [src/db/database.ts](src/db/database.ts)
-- [src/db/migrations.ts](src/db/migrations.ts)
+Any custom adapter can be verified against the shared-store contract test suite (`runAuthStateStoreContractTests`) in [tests/auth.test.ts](tests/auth.test.ts).
