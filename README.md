@@ -329,6 +329,20 @@ npx jest tests/openapi-conformance.test.ts --runInBand
 The conformance suite fails if `docs/openapi.json` is out of date. Do not edit
 the generated JSON manually.
 
+## Architecture
+
+`src/store.ts` is a thin `EscrowStore` facade: it owns the shared state/context, the audit/metrics mutation instrumentation, and one delegating method per public operation. The implementation lives in focused modules under `src/store/` (each at most 500 lines), and `src/store.ts` re-exports the public names so existing imports from `./store` are unchanged:
+
+- `src/store/types.ts` — public and internal store types (contracts, disputes, reputation, templates, snapshot state).
+- `src/store/core.ts` — shared state/context (`StoreState`/`StoreContext`), clock/audit/event helpers, and milestone parsing. Internal cross-calls go through the context, so public mutations still pass through the facade instrumentation.
+- `src/store/listing.ts` — contract listing: `parseSort`, `matchesFilters`, `compareContracts`, `isAfterCursor`, and the list/query operations.
+- `src/store/contracts.ts` — contract lifecycle (create, edit, deposit, release, cancel, link, expire, seed).
+- `src/store/disputes.ts` — dispute operations and the admin dispute queue.
+- `src/store/reputation.ts` — ratings, reviews, leaderboard, and reputation pages.
+- `src/store/templates.ts` — milestone templates and template resolution.
+- `src/store/reports.ts` — parity checks/reconciliation, party statements, and aggregate stats.
+- `src/store/snapshot.ts` — snapshot export/import (the serialized format is unchanged).
+
 ## Development
 
 ```bash
