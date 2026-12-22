@@ -121,6 +121,10 @@ export const config = {
   webhookRetryIntervalMs: nonNegativeIntEnv('WEBHOOK_RETRY_INTERVAL_MS', 0),
   /** Consecutive finally-failed deliveries before disabling a webhook subscription (0 = never). */
   webhookDisableAfterFailures: nonNegativeIntEnv('WEBHOOK_DISABLE_AFTER_FAILURES', 20),
+  /** Retention window for in-memory idempotency responses. */
+  idempotencyTtlMs: envInt('IDEMPOTENCY_TTL_MS', { default: 24 * 60 * 60 * 1000 }),
+  /** Maximum in-memory idempotency responses retained. */
+  idempotencyMaxEntries: envInt('IDEMPOTENCY_MAX_ENTRIES', { default: 10_000 }),
   /** Per-check timeout for /health/ready. */
   healthCheckTimeoutMs: envInt('HEALTH_CHECK_TIMEOUT_MS', { default: 2000 }),
   /** How long /health/ready reuses the last result (single-flight in between). */
