@@ -1,11 +1,14 @@
 import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
+import type { Application } from 'express';
 import { createApp } from '../src/app';
+import { config } from '../src/config';
 import { EscrowStore, HttpError } from '../src/store';
-import { authHeader } from './helpers/auth';
+import { authHeader, signChallenge } from './helpers/auth';
 import { buildChallenge, verifyChallenge, consumeNonce, resetNonces, CHALLENGE_TTL_SECONDS } from '../src/auth/challenge';
+import { verifyChallengeSignature } from '../src/auth/signature';
 import { issueWalletToken, verifyWalletToken, WALLET_TOKEN_TTL } from '../src/auth/jwt';
-import { TokenRevocationList } from '../src/auth/revocation';
+import { TokenRevocationList, InMemoryAuthStateStore, type AuthStateStore } from '../src/auth/revocation';
 import { randomBytes } from 'crypto';
 
 const AUTH_SECRET = 'test-secret-must-be-at-least-32-bytes-long!!!';
@@ -14,6 +17,22 @@ const AUTH_SECRET = 'test-secret-must-be-at-least-32-bytes-long!!!';
 function makeApp(now?: () => number) {
   const store = new EscrowStore();
   return { store, app: createApp({ store, authSecret: AUTH_SECRET, now }) };
+}
+
+async function issueTokenPair(keypair: Keypair, app: Application) {
+  const address = keypair.publicKey();
+  const challengeResponse = await request(app).get(`/api/v1/auth/challenge?address=${encodeURIComponent(address)}`);
+  const { challenge } = challengeResponse.body as { challenge: string };
+  const signature = Buffer.from(keypair.sign(Buffer.from(challenge, 'utf-8'))).toString('base64');
+  const response = await request(app).post('/api/v1/auth/token').send({ address, challenge, signature });
+  if (response.status !== 200) throw new Error(`Token issuance failed: ${JSON.stringify(response.body)}`);
+  return response.body as {
+    token: string;
+    tokenType: string;
+    expiresAt: string;
+    refreshToken: string;
+    refreshExpiresAt: string;
+  };
 }
 
 describe('wallet-signature auth', () => {
@@ -72,7 +91,7 @@ describe('wallet-signature auth', () => {
   // ---------------------------------------------------------------------------
 
   describe('POST /api/v1/auth/token', () => {
-    it('issues a bearer token for a valid signature', async () => {
+    it('issues a bearer token for a valid raw signature and reports raw', async () => {
       const { app } = makeApp();
       const kp = Keypair.random();
       const headers = await authHeader(kp, app);
@@ -81,6 +100,113 @@ describe('wallet-signature auth', () => {
       // Verify the token works on a protected route
       const contractsRes = await request(app).get('/api/v1/contracts');
       expect(contractsRes.status).toBe(200);
+
+      const challengeRes = await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+      const { challenge } = challengeRes.body;
+      const signature = signChallenge(kp, challenge, 'raw');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(200);
+      expect(res.body.signatureScheme).toBe('raw');
+    });
+
+    it('issues a bearer token for a SEP-53 signed-message signature and reports sep53', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challengeRes = await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+      const { challenge } = challengeRes.body;
+      const signature = signChallenge(kp, challenge, 'sep53');
+
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(200);
+      expect(res.body.tokenType).toBe('Bearer');
+      expect(res.body.token).toEqual(expect.any(String));
+      expect(res.body.expiresAt).toEqual(expect.any(String));
+      expect(res.body.signatureScheme).toBe('sep53');
+    });
+
+    it('signatureScheme=sep53 accepts a SEP-53 signature and rejects a raw signature', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const sepChallenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const sepSignature = signChallenge(kp, sepChallenge, 'sep53');
+      const sepRes = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: sepChallenge, signature: sepSignature, signatureScheme: 'sep53' });
+      expect(sepRes.status).toBe(200);
+      expect(sepRes.body.signatureScheme).toBe('sep53');
+
+      const rawChallenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const rawSignature = signChallenge(kp, rawChallenge, 'raw');
+      const rawRes = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: rawChallenge, signature: rawSignature, signatureScheme: 'sep53' });
+      expect(rawRes.status).toBe(401);
+      expect(rawRes.body.error).toBe('invalid_signature');
+
+      // The rejected attempt must not consume the challenge nonce.
+      const rawResRetry = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: rawChallenge, signature: rawSignature, signatureScheme: 'raw' });
+      expect(rawResRetry.status).toBe(200);
+      expect(rawResRetry.body.signatureScheme).toBe('raw');
+    });
+
+    it('signatureScheme=raw rejects a SEP-53 signature', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(kp, challenge, 'sep53');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature, signatureScheme: 'raw' });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_signature');
+    });
+
+    it('returns 401 invalid_signature for a SEP-53 signature from the wrong key', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const other = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(other, challenge, 'sep53');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_signature');
+    });
+
+    it('returns 400 invalid_signature_scheme for an unknown scheme', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(kp, challenge, 'raw');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature, signatureScheme: 'webauthn' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_signature_scheme');
+    });
+
+    it('verifyChallengeSignature reports the matched scheme and honours restrictions', () => {
+      const kp = Keypair.random();
+      const challenge = 'talenttrust-auth:unit-test-challenge';
+      const rawSig = signChallenge(kp, challenge, 'raw');
+      const sep53Sig = signChallenge(kp, challenge, 'sep53');
+
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, rawSig)).toEqual({ ok: true, scheme: 'raw' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig)).toEqual({ ok: true, scheme: 'sep53' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig, 'sep53')).toEqual({ ok: true, scheme: 'sep53' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, rawSig, 'sep53')).toEqual({ ok: false, reason: 'invalid_signature' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig, 'raw')).toEqual({ ok: false, reason: 'invalid_signature' });
+      expect(verifyChallengeSignature(Keypair.random().publicKey(), challenge, sep53Sig)).toEqual({
+        ok: false,
+        reason: 'invalid_signature',
+      });
     });
 
     it('marks the token response no-store on success and error', async () => {
@@ -215,6 +341,109 @@ describe('wallet-signature auth', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // Auth: refresh rotation and family revocation
+  // ---------------------------------------------------------------------------
+
+  describe('POST /api/v1/auth/refresh', () => {
+    it('uses the configured access and refresh TTLs for issuance and rotation', async () => {
+      const previousAccessTtl = config.walletTokenTtlSeconds;
+      const previousRefreshTtl = config.walletRefreshTtlSeconds;
+      config.walletTokenTtlSeconds = 90;
+      config.walletRefreshTtlSeconds = 600;
+      try {
+        const { app } = makeApp();
+        const pair = await issueTokenPair(Keypair.random(), app);
+        const claims = JSON.parse(Buffer.from(pair.token.split('.')[1], 'base64url').toString('utf8')) as { iat: number; exp: number };
+        expect(claims.exp - claims.iat).toBe(90);
+        expect(verifyWalletToken(pair.token, AUTH_SECRET).ok).toBe(true);
+        const remainingRefreshSeconds = (new Date(pair.refreshExpiresAt).getTime() - Date.now()) / 1000;
+        expect(remainingRefreshSeconds).toBeGreaterThan(599);
+        expect(remainingRefreshSeconds).toBeLessThanOrEqual(600);
+
+        const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+        const rotatedRemainingSeconds = (new Date(rotated.body.refreshExpiresAt).getTime() - Date.now()) / 1000;
+        expect(rotatedRemainingSeconds).toBeGreaterThan(599);
+        expect(rotatedRemainingSeconds).toBeLessThanOrEqual(600);
+      } finally {
+        config.walletTokenTtlSeconds = previousAccessTtl;
+        config.walletRefreshTtlSeconds = previousRefreshTtl;
+      }
+    });
+
+    it('rotates a refresh token and returns a usable new access/refresh pair', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      expect(pair.refreshToken).not.toContain('.');
+      expect(new Date(pair.refreshExpiresAt).getTime()).toBeGreaterThan(new Date(pair.expiresAt).getTime());
+
+      const response = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(response.status).toBe(200);
+      expect(response.body.token).not.toBe(pair.token);
+      expect(response.body.refreshToken).not.toBe(pair.refreshToken);
+      expect(response.body.tokenType).toBe('Bearer');
+      const created = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${response.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(created.status).toBe(201);
+    });
+
+    it('revokes the entire family when a consumed refresh token is reused', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+
+      const replay = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(replay.status).toBe(401);
+      expect(replay.body.error).toBe('refresh_token_reused');
+      const protectedRequest = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${rotated.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(protectedRequest.status).toBe(401);
+    });
+
+    it('rejects an expired refresh token', async () => {
+      let nowMs = Date.now();
+      const { app } = makeApp(() => nowMs);
+      const pair = await issueTokenPair(Keypair.random(), app);
+      nowMs += (7 * 24 * 60 * 60 + 1) * 1000;
+      const response = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('invalid_refresh_token');
+    });
+
+    it('revokes the refresh family on logout', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+
+      await request(app).post('/api/v1/auth/logout').set('Authorization', `Bearer ${pair.token}`).expect(204);
+      const refreshAgain = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: rotated.body.refreshToken });
+      expect(refreshAgain.status).toBe(401);
+      const accessAgain = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${rotated.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(accessAgain.status).toBe(401);
+    });
+
+    it('uses no-store headers for successful and failed refresh responses', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const success = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(success.status).toBe(200);
+      expect(success.headers['cache-control']).toBe('no-store');
+      expect(success.headers.pragma).toBe('no-cache');
+
+      const failure = await request(app).post('/api/v1/auth/refresh').send({});
+      expect(failure.status).toBe(400);
+      expect(failure.headers['cache-control']).toBe('no-store');
+      expect(failure.headers.pragma).toBe('no-cache');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Auth: middleware (requireAuth)
   // ---------------------------------------------------------------------------
 
@@ -222,7 +451,7 @@ describe('wallet-signature auth', () => {
     it('returns 401 when no Authorization header is present', async () => {
       const { app } = makeApp();
       const res = await request(app).post('/api/v1/contracts').send({
-        freelancer: 'GB',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         milestones: [{ amount: 100 }],
       });
       expect(res.status).toBe(401);
@@ -235,7 +464,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', 'NotBearer abc')
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('unauthorized');
     });
@@ -271,7 +500,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', `Bearer ${forged}`)
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
     });
 
@@ -282,7 +511,7 @@ describe('wallet-signature auth', () => {
       const res = await request(app)
         .post('/api/v1/contracts')
         .set('Authorization', `Bearer ${token}`)
-        .send({ freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       expect(res.status).toBe(401);
     });
   });
@@ -623,6 +852,8 @@ describe('wallet-signature auth', () => {
       const spec = await request(app).get('/openapi.json');
       expect(spec.body.paths['/api/v1/auth/challenge']?.get).toBeDefined();
       expect(spec.body.paths['/api/v1/auth/token']?.post).toBeDefined();
+      expect(spec.body.paths['/api/v1/auth/refresh']?.post).toBeDefined();
+      expect(spec.body.components.schemas.TokenResponse.required).toContain('refreshToken');
     });
   });
 
@@ -633,11 +864,11 @@ describe('wallet-signature auth', () => {
   describe('challenge module', () => {
     beforeEach(() => resetNonces());
 
-    it('buildChallenge produces a verifiable challenge', () => {
+    it('buildChallenge produces a verifiable challenge', async () => {
       const addr = Keypair.random().publicKey();
       const { challenge, expiresAt } = buildChallenge(addr, AUTH_SECRET);
       expect(challenge).toMatch(/^talenttrust-auth:/);
-      const result = verifyChallenge(challenge, addr, AUTH_SECRET);
+      const result = await verifyChallenge(challenge, addr, AUTH_SECRET);
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.payload.address).toBe(addr);
@@ -646,47 +877,61 @@ describe('wallet-signature auth', () => {
       expect(new Date(expiresAt).getTime()).toBeGreaterThan(Date.now());
     });
 
-    it('verifyChallenge rejects a tampered HMAC', () => {
+    it('verifyChallenge rejects a tampered HMAC', async () => {
       const addr = Keypair.random().publicKey();
       const { challenge } = buildChallenge(addr, AUTH_SECRET);
       const tampered = challenge.slice(0, -4) + '0000';
-      expect(verifyChallenge(tampered, addr, AUTH_SECRET).ok).toBe(false);
+      expect((await verifyChallenge(tampered, addr, AUTH_SECRET)).ok).toBe(false);
     });
 
-    it('verifyChallenge rejects address mismatch', () => {
+    it('verifyChallenge rejects address mismatch', async () => {
       const addrA = Keypair.random().publicKey();
       const addrB = Keypair.random().publicKey();
       const { challenge } = buildChallenge(addrA, AUTH_SECRET);
-      expect(verifyChallenge(challenge, addrB, AUTH_SECRET).ok).toBe(false);
+      expect((await verifyChallenge(challenge, addrB, AUTH_SECRET)).ok).toBe(false);
     });
 
-    it('verifyChallenge rejects expired challenge', () => {
+    it('verifyChallenge rejects expired challenge', async () => {
       let now = 1_000_000;
       const { challenge } = buildChallenge(Keypair.random().publicKey(), AUTH_SECRET, () => now);
       now += (CHALLENGE_TTL_SECONDS + 1) * 1000;
-      const result = verifyChallenge(challenge, Keypair.random().publicKey(), AUTH_SECRET, () => now);
-      // Will be invalid_challenge because address doesn't match — so let's test properly
+      const result = await verifyChallenge(challenge, Keypair.random().publicKey(), AUTH_SECRET, () => now);
+      expect(result.ok).toBe(false);
     });
 
-    it('verifyChallenge rejects expired challenge (same address)', () => {
+    it('verifyChallenge rejects expired challenge (same address)', async () => {
       const addr = Keypair.random().publicKey();
       let now = 1_000_000;
       const { challenge } = buildChallenge(addr, AUTH_SECRET, () => now);
       now += (CHALLENGE_TTL_SECONDS + 1) * 1000;
-      const result = verifyChallenge(challenge, addr, AUTH_SECRET, () => now);
+      const result = await verifyChallenge(challenge, addr, AUTH_SECRET, () => now);
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.error).toBe('challenge_expired');
     });
 
-    it('verifyChallenge rejects replayed nonce', () => {
+    it('verifyChallenge rejects replayed nonce', async () => {
       const addr = Keypair.random().publicKey();
       const { challenge } = buildChallenge(addr, AUTH_SECRET);
-      const r1 = verifyChallenge(challenge, addr, AUTH_SECRET);
+      const r1 = await verifyChallenge(challenge, addr, AUTH_SECRET);
       expect(r1.ok).toBe(true);
-      if (r1.ok) consumeNonce(r1.payload.nonce);
-      const r2 = verifyChallenge(challenge, addr, AUTH_SECRET);
+      if (r1.ok) expect(await consumeNonce(r1.payload.nonce)).toBe(true);
+      const r2 = await verifyChallenge(challenge, addr, AUTH_SECRET);
       expect(r2.ok).toBe(false);
       if (!r2.ok) expect(r2.error).toBe('challenge_replayed');
+    });
+
+    it('verifyChallenge with consume: true atomically consumes the nonce', async () => {
+      const addr = Keypair.random().publicKey();
+      const { challenge } = buildChallenge(addr, AUTH_SECRET);
+      const store = new InMemoryAuthStateStore();
+      const [r1, r2] = await Promise.all([
+        verifyChallenge(challenge, addr, AUTH_SECRET, Date.now, { store, consume: true }),
+        verifyChallenge(challenge, addr, AUTH_SECRET, Date.now, { store, consume: true }),
+      ]);
+      const okCount = [r1, r2].filter((r) => r.ok).length;
+      const replayCount = [r1, r2].filter((r) => !r.ok && r.error === 'challenge_replayed').length;
+      expect(okCount).toBe(1);
+      expect(replayCount).toBe(1);
     });
   });
 
@@ -950,5 +1195,165 @@ describe('TokenRevocationList', () => {
     const { token } = issueWalletToken(Keypair.random().publicKey(), AUTH_SECRET);
     const result = verifyWalletToken(token, AUTH_SECRET);
     expect(result).toMatchObject({ ok: true, jti: expect.any(String), exp: expect.any(Number) });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Shared AuthStateStore contract test suite
+// ---------------------------------------------------------------------------
+
+/**
+ * Contract test suite that every AuthStateStore adapter must pass.
+ */
+export function runAuthStateStoreContractTests(
+  name: string,
+  createStore: (now: () => number) => AuthStateStore,
+) {
+  describe(`AuthStateStore contract: ${name}`, () => {
+    it('markNonceUsed returns true once and false on replay', async () => {
+      const store = createStore(() => 1_000);
+      expect(await store.markNonceUsed('nonce-1', 60_000)).toBe(true);
+      expect(await store.markNonceUsed('nonce-1', 60_000)).toBe(false);
+      expect(await store.markNonceUsed('nonce-2', 60_000)).toBe(true);
+    });
+
+    it('markNonceUsed is atomic under concurrent calls', async () => {
+      const store = createStore(() => 1_000);
+      const results = await Promise.all([
+        store.markNonceUsed('race-nonce', 60_000),
+        store.markNonceUsed('race-nonce', 60_000),
+        store.markNonceUsed('race-nonce', 60_000),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(results.filter((r) => !r)).toHaveLength(2);
+    });
+
+    it('markNonceUsed expires entries after ttlMs', async () => {
+      let nowMs = 1_000;
+      const store = createStore(() => nowMs);
+      expect(await store.markNonceUsed('ttl-nonce', 5_000)).toBe(true);
+      expect(await store.markNonceUsed('ttl-nonce', 5_000)).toBe(false);
+      nowMs += 5_000;
+      expect(await store.markNonceUsed('ttl-nonce', 5_000)).toBe(true);
+    });
+
+    it('revoke and isRevoked track jti until untilMs and expire afterward', async () => {
+      let nowMs = 10_000;
+      const store = createStore(() => nowMs);
+      expect(await store.isRevoked('jti-1')).toBe(false);
+      await store.revoke('jti-1', 20_000);
+      expect(await store.isRevoked('jti-1')).toBe(true);
+      expect(await store.isRevoked('jti-other')).toBe(false);
+      nowMs = 20_000;
+      expect(await store.isRevoked('jti-1')).toBe(false);
+    });
+
+    it('revoke ignores already-expired tokens', async () => {
+      const store = createStore(() => 10_000);
+      await store.revoke('jti-expired', 10_000);
+      expect(await store.isRevoked('jti-expired')).toBe(false);
+    });
+  });
+}
+
+runAuthStateStoreContractTests('InMemoryAuthStateStore', (now) => new InMemoryAuthStateStore({ now }));
+
+// ---------------------------------------------------------------------------
+// Multi-instance shared AuthStateStore integration tests
+// ---------------------------------------------------------------------------
+
+describe('shared AuthStateStore across multiple app instances', () => {
+  it('rejects a replayed challenge on a second app sharing the same store', async () => {
+    const sharedStore = new InMemoryAuthStateStore();
+    const appA = createApp({ store: new EscrowStore(), authSecret: AUTH_SECRET, authStateStore: sharedStore });
+    const appB = createApp({ store: new EscrowStore(), authSecret: AUTH_SECRET, authStateStore: sharedStore });
+
+    const kp = Keypair.random();
+    const challengeRes = await request(appA).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+    expect(challengeRes.status).toBe(200);
+    const { challenge } = challengeRes.body;
+    const signature = Buffer.from(kp.sign(Buffer.from(challenge, 'utf-8'))).toString('base64');
+
+    const first = await request(appA).post('/api/v1/auth/token').send({
+      address: kp.publicKey(),
+      challenge,
+      signature,
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.token).toBeDefined();
+
+    const replayOnB = await request(appB).post('/api/v1/auth/token').send({
+      address: kp.publicKey(),
+      challenge,
+      signature,
+    });
+    expect(replayOnB.status).toBe(401);
+    expect(replayOnB.body.error).toBe('challenge_replayed');
+  });
+
+  it('rejects on app B a token revoked by logout on app A', async () => {
+    const sharedStore = new InMemoryAuthStateStore();
+    const appA = createApp({ store: new EscrowStore(), authSecret: AUTH_SECRET, authStateStore: sharedStore });
+    const appB = createApp({ store: new EscrowStore(), authSecret: AUTH_SECRET, authStateStore: sharedStore });
+
+    const kp = Keypair.random();
+    const headers = await authHeader(kp, appA);
+
+    // Token works on app B before logout
+    const before = await request(appB)
+      .post('/api/v1/contracts')
+      .set(headers)
+      .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+    expect(before.status).toBe(201);
+
+    // Logout on app A
+    const logout = await request(appA).post('/api/v1/auth/logout').set(headers);
+    expect(logout.status).toBe(204);
+
+    // Token is now rejected on app B
+    const after = await request(appB)
+      .post('/api/v1/contracts')
+      .set(headers)
+      .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+    expect(after.status).toBe(401);
+    expect(after.body.error).toBe('unauthorized');
+    expect(after.headers['www-authenticate']).toBe('Bearer');
+  });
+
+  it('consumes nonces atomically: two concurrent token requests with one challenge produce one token', async () => {
+    // Async store that yields before resolving to expose any non-atomic check-then-set window
+    const backing = new InMemoryAuthStateStore();
+    const asyncStore: AuthStateStore = {
+      async markNonceUsed(nonce, ttlMs) {
+        const acquired = await backing.markNonceUsed(nonce, ttlMs);
+        await new Promise((r) => setImmediate(r));
+        return acquired;
+      },
+      async revoke(jti, untilMs) {
+        await new Promise((r) => setImmediate(r));
+        return backing.revoke(jti, untilMs);
+      },
+      async isRevoked(jti) {
+        await new Promise((r) => setImmediate(r));
+        return backing.isRevoked(jti);
+      },
+    };
+
+    const app = createApp({ store: new EscrowStore(), authSecret: AUTH_SECRET, authStateStore: asyncStore });
+    const kp = Keypair.random();
+    const challengeRes = await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+    const { challenge } = challengeRes.body;
+    const signature = Buffer.from(kp.sign(Buffer.from(challenge, 'utf-8'))).toString('base64');
+
+    const payload = { address: kp.publicKey(), challenge, signature };
+    const [r1, r2] = await Promise.all([
+      request(app).post('/api/v1/auth/token').send(payload),
+      request(app).post('/api/v1/auth/token').send(payload),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 401]);
+    const failed = r1.status === 401 ? r1 : r2;
+    expect(failed.body.error).toBe('challenge_replayed');
   });
 });
