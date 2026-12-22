@@ -75,9 +75,9 @@ describe('webhook delivery', () => {
     const seen: string[] = [];
     events.on((value) => seen.push(value.eventType));
     const store = new EscrowStore(events);
-    expect(() => store.create({ client: 'same', freelancer: 'same', milestones: [{ amount: 1 }] })).toThrow();
+    expect(() => store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMJED4', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMJED4', milestones: [{ amount: 1 }] })).toThrow();
     expect(seen).toEqual([]);
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     expect(seen).toEqual(['contract.created']);
     expect(() => store.deposit(contract.id, 2)).toThrow();
     expect(seen).toEqual(['contract.created']);
@@ -314,7 +314,7 @@ describe('webhook delivery', () => {
     await manager.create({ url: 'http://localhost:12345/hook', events: ['contract.created'] });
     const store = new EscrowStore(events);
     const started = Date.now();
-    store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     expect(Date.now() - started).toBeLessThan(100);
     await waitFor(() => client.mock.calls.length === 1);
     resolveDelivery();
@@ -500,7 +500,7 @@ describe('webhook management routes', () => {
   afterEach(() => { delete process.env.WEBHOOK_ADMIN_TOKEN; });
 
   it('requires the configured token, returns one-time secrets, and supports CRUD/rotation/history', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const unauth = await request(app).get('/api/v1/webhook-subscriptions');
     expect(unauth.status).toBe(401);
     expect(unauth.headers['cache-control']).toBe('no-store');
@@ -521,7 +521,7 @@ describe('webhook management routes', () => {
   });
 
   it('accepts, returns, updates, clears, and validates subscription filters', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['*'], filter: { parties: ['client-a'] } }).expect(201);
     const id = created.body.id;
     expect(created.body.filter).toEqual({ parties: ['client-a'] });
@@ -537,15 +537,15 @@ describe('webhook management routes', () => {
 
   it('returns 404 when token configuration is unset and rejects malformed requests', async () => {
     delete process.env.WEBHOOK_ADMIN_TOKEN;
-    await request(createApp(new EscrowStore())).get('/api/v1/webhook-subscriptions').expect(404);
+    await request(createApp({ store: new EscrowStore() })).get('/api/v1/webhook-subscriptions').expect(404);
     process.env.WEBHOOK_ADMIN_TOKEN = token;
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'https://127.0.0.1/hook', events: ['*'] }).expect(400);
     await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['unknown.event'] }).expect(400);
   });
 
   it('validates delivery history limit and status query parameters', async () => {
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: 'http://localhost:12345/hook', events: ['*'] }).expect(201);
     const url = `/api/v1/webhook-subscriptions/${created.body.id}/deliveries`;
     expect((await request(app).get(url).set(auth).expect(200)).body).toEqual({ data: [] });
@@ -570,7 +570,7 @@ describe('webhook management routes', () => {
   });
 
   it('serves a valid OpenAPI 3.0.3 document', async () => {
-    const response = await request(createApp(new EscrowStore())).get('/openapi.json').expect(200);
+    const response = await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200);
     expect(response.body.openapi).toBe('3.0.3');
     expect(response.body.paths['/api/v1/webhook-subscriptions']).toBeDefined();
     expect(response.body.components.schemas.WebhookSubscription.properties).toMatchObject({
@@ -582,7 +582,7 @@ describe('webhook management routes', () => {
   });
 
   it('documents the delivery history limit and status query parameters', async () => {
-    const response = await request(createApp(new EscrowStore())).get('/openapi.json').expect(200);
+    const response = await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200);
     const operation = response.body.paths['/api/v1/webhook-subscriptions/{id}/deliveries'].get;
     const limit = operation.parameters.find((parameter: { name: string }) => parameter.name === 'limit');
     expect(limit).toMatchObject({ in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } });
@@ -662,6 +662,29 @@ describe('webhook redelivery', () => {
     expect(() => manager.redeliver(other.subscription.id, deliveryId)).toThrow(expect.objectContaining({ status: 404, code: 'webhook_delivery_not_found' }));
   });
 
+  it('keeps pending deliveries when trimming terminal history', async () => {
+    let calls = 0;
+    const client = jest.fn(async () => ({ statusCode: ++calls === 1 ? 500 : 200 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => undefined,
+      maxHistory: 1,
+      queueRetriesOnly: true,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const id = created.subscription.id;
+    events.emit('contract.created', {});
+    await waitFor(() => manager.history(id)[0]?.status === 'pending');
+    const pendingId = manager.history(id)[0].id;
+    events.emit('contract.cancelled', {});
+    events.emit('contract.created', {});
+    await waitFor(() => client.mock.calls.length === 3);
+    const history = manager.history(id);
+    expect(history.map((d) => d.id)).toContain(pendingId);
+    expect(history.filter((d) => d.status !== 'pending')).toHaveLength(1);
+  });
+
   it('drops stored payloads together with trimmed history', async () => {
     const client = jest.fn(async () => ({ statusCode: 400 }));
     const events = new StoreEventEmitter();
@@ -694,10 +717,10 @@ describe('webhook redelivery', () => {
       try {
         const port = (server.address() as { port: number }).port;
         const store = new EscrowStore();
-        const app = createApp(store);
+        const app = createApp({ store });
         const created = await request(app).post('/api/v1/webhook-subscriptions').set(auth).send({ url: `http://localhost:${port}/hook`, events: ['contract.created'] }).expect(201);
         const id = created.body.id as string;
-        store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+        store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
         let history: request.Response | undefined;
         await waitFor(() => received.length === 1);
         for (let i = 0; i < 50; i += 1) {
@@ -746,9 +769,9 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('emits contract.updated exactly once per edit, with the public contract and revision', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
-    store.edit(contract.id, { client: 'client', title: 'Renamed' });
+    store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'Renamed' });
     expect(seen).toHaveLength(1);
     expect(seen[0].eventType).toBe('contract.updated');
     expect(seen[0].data.contract).toMatchObject({ id: contract.id, title: 'Renamed', revision: contract.revision + 1 });
@@ -757,7 +780,7 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('emits contract.updated exactly once per deadline extension, without a revision', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
     const later = new Date(Date.parse(contract.fundingDeadline!) + 86_400_000).toISOString();
     const updated = store.extendDeadline(contract.id, 'client', later);
@@ -769,21 +792,21 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('does not emit contract.updated when an edit or extension fails', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     seen.length = 0;
-    expect(() => store.edit(contract.id, { client: 'intruder', title: 'x' })).toThrow();
-    expect(() => store.edit(contract.id, { client: 'client' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMLMLM', title: 'x' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA' })).toThrow();
     expect(() => store.extendDeadline(contract.id, 'intruder', '2026-01-10T00:00:00.000Z')).toThrow();
     expect(() => store.extendDeadline(contract.id, 'client', 'not-a-date')).toThrow();
     store.deposit(contract.id, 1);
     seen.length = 0;
-    expect(() => store.edit(contract.id, { client: 'client', title: 'x' })).toThrow();
+    expect(() => store.edit(contract.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'x' })).toThrow();
     expect(seen).toEqual([]);
   });
 
   it('emits reputation.updated with the reviewee reputation for a freelancer-to-client review', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     store.deposit(contract.id, 1);
     store.release(contract.id, 0);
     seen.length = 0;
@@ -801,7 +824,7 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('keeps rate() on reputation.issued only', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
     store.deposit(contract.id, 1);
     store.release(contract.id, 0);
     seen.length = 0;
@@ -811,14 +834,14 @@ describe('contract.updated and reputation.updated events', () => {
 
   it('never includes dispute reasons in contract.updated or reputation.updated payloads', () => {
     const { store, seen } = setup();
-    const contract = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 2 }] });
+    const contract = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 2 }] });
     store.deposit(contract.id, 2);
     store.openDispute(contract.id, 'client', 'secret-dispute-reason');
     store.resolveDispute(contract.id, 1);
     seen.length = 0;
     store.createReview(contract.id, { reviewer: 'freelancer', rating: 3 });
-    const other = store.create({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 1 }] });
-    store.edit(other.id, { client: 'client', title: 'Edited' });
+    const other = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 1 }] });
+    store.edit(other.id, { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', title: 'Edited' });
     expect(seen.map((event) => event.eventType)).toEqual(['reputation.updated', 'contract.created', 'contract.updated']);
     expect(JSON.stringify(seen)).not.toContain('secret-dispute-reason');
   });
@@ -828,12 +851,12 @@ describe('contract.updated and reputation.updated events', () => {
     const seen: string[] = [];
     events.on((value) => seen.push(value.eventType));
     const store = new EscrowStore(events);
-    const app = createApp(store);
-    const created = await request(app).post('/api/v1/contracts').send({ client: 'GCLIENT', freelancer: 'GFREELANCER', milestones: [{ amount: 1 }] }).expect(201);
+    const app = createApp({ store });
+    const created = await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL', milestones: [{ amount: 1 }] }).expect(201);
     seen.length = 0;
-    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GCLIENT', title: 'New title' }).expect(200);
+    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', title: 'New title' }).expect(200);
     expect(seen).toEqual(['contract.updated']);
-    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GOTHER', title: 'Nope' }).expect(403);
+    await request(app).patch(`/api/v1/contracts/${created.body.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJVK6H', title: 'Nope' }).expect(403);
     expect(seen).toEqual(['contract.updated']);
   });
 });
@@ -998,6 +1021,463 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
     // Call processDue at current time (before nextAttemptAt)
     const result = await manager.processDue(Date.now() - 10_000);
     expect(result.processed).toBe(0);
+    expect(result.remaining).toBe(0);
+    expect(result.timedOut).toBe(false);
+  });
+
+  it('bounds processDue by limit, processes oldest due deliveries first, and reports remaining', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    const deliveredEventIds: string[] = [];
+    const client = jest.fn(async (_url: URL, body: string) => {
+      if (failInitial) return { statusCode: 500 };
+      deliveredEventIds.push(JSON.parse(body).eventId);
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const emittedIds: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      emittedIds.push(events.emit('contract.created', { seq: i }).eventId);
+      await waitFor(() => client.mock.calls.length === i + 1);
+    }
+
+    // Advance clock past all nextAttemptAt timestamps and switch to succeeding.
+    clock += 60_000;
+    failInitial = false;
+
+    const firstBatch = await manager.processDue({ limit: 2 });
+    expect(firstBatch).toEqual({
+      processed: 2,
+      succeeded: 2,
+      failed: 0,
+      remaining: 3,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual([emittedIds[0], emittedIds[1]]);
+
+    const secondBatch = await manager.processDue({ limit: 2 });
+    expect(secondBatch).toEqual({
+      processed: 2,
+      succeeded: 2,
+      failed: 0,
+      remaining: 1,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual([emittedIds[0], emittedIds[1], emittedIds[2], emittedIds[3]]);
+
+    const finalBatch = await manager.processDue({ limit: 10 });
+    expect(finalBatch).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      remaining: 0,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual(emittedIds);
+    expect(manager.history(created.subscription.id).every((d) => d.status === 'success')).toBe(true);
+  });
+
+  it('stops processDue with timedOut: true when timeBudgetMs is exhausted', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    const client = jest.fn(async () => {
+      if (failInitial) return { statusCode: 500 };
+      clock += 60;
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      events.emit('contract.created', { seq: i });
+      await waitFor(() => client.mock.calls.length === i + 1);
+    }
+
+    clock += 60_000;
+    failInitial = false;
+
+    const result = await manager.processDue({ timeBudgetMs: 100 });
+    expect(result.timedOut).toBe(true);
+    expect(result.processed).toBe(2);
+    expect(result.succeeded).toBe(2);
+    expect(result.failed).toBe(0);
+    expect(result.remaining).toBe(3);
+  });
+
+  it('runs up to concurrency deliveries across subscriptions while serializing per subscription', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    let activeTotal = 0;
+    let maxActiveTotal = 0;
+    const activeByUrl = new Map<string, number>();
+    const maxActiveByUrl = new Map<string, number>();
+
+    const client = jest.fn(async (url: URL) => {
+      if (failInitial) return { statusCode: 500 };
+      const key = url.pathname;
+      activeTotal += 1;
+      maxActiveTotal = Math.max(maxActiveTotal, activeTotal);
+      const perUrl = (activeByUrl.get(key) ?? 0) + 1;
+      activeByUrl.set(key, perUrl);
+      maxActiveByUrl.set(key, Math.max(maxActiveByUrl.get(key) ?? 0, perUrl));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      activeByUrl.set(key, (activeByUrl.get(key) ?? 1) - 1);
+      activeTotal -= 1;
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    // 5 subscriptions, 2 events -> 10 due deliveries (2 per subscription).
+    for (let s = 1; s <= 5; s += 1) {
+      await manager.create({ url: `http://localhost:12345/sub-${s}`, events: ['*'] });
+    }
+    events.emit('contract.created', { seq: 1 });
+    await waitFor(() => client.mock.calls.length === 5);
+    clock += 1000;
+    events.emit('contract.created', { seq: 2 });
+    await waitFor(() => client.mock.calls.length === 10);
+
+    clock += 60_000;
+    failInitial = false;
+
+    const result = await manager.processDue({ concurrency: 4 });
+    expect(result).toEqual({
+      processed: 10,
+      succeeded: 10,
+      failed: 0,
+      remaining: 0,
+      timedOut: false,
+    });
+    expect(maxActiveTotal).toBeLessThanOrEqual(4);
+    expect(maxActiveTotal).toBeGreaterThan(1);
+    for (let s = 1; s <= 5; s += 1) {
+      expect(maxActiveByUrl.get(`/sub-${s}`)).toBe(1);
+    }
+  });
+
+  it('exports and imports subscriptions (with grace secrets) and pending deliveries', async () => {
+    const events1 = new StoreEventEmitter();
+    const failingClient = jest.fn(async () => ({ statusCode: 503 }));
+    const manager1 = new WebhookManager(events1, {
+      httpClient: failingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager1.create({ url: 'http://localhost:12345/hook', events: ['contract.created'] });
+    const rotated = manager1.rotateSecret(created.subscription.id, 3600);
+    events1.emit('contract.created', { contractId: 42 });
+    await waitFor(() => failingClient.mock.calls.length === 1);
+
+    const exported = manager1.exportState();
+    expect(exported.subscriptions).toHaveLength(1);
+    expect(exported.subscriptions[0].secret).toBe(rotated.secret);
+    expect(exported.subscriptions[0].previousSecret).toBe(created.secret);
+    expect(exported.pendingDeliveries).toHaveLength(1);
+    expect(exported.pendingDeliveries[0].nextAttemptAt).toBeTruthy();
+
+    const events2 = new StoreEventEmitter();
+    const succeedingClient = jest.fn(async () => ({ statusCode: 200 }));
+    const manager2 = new WebhookManager(events2, {
+      httpClient: succeedingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+    manager2.importState(exported);
+
+    const futureTime = new Date(exported.pendingDeliveries[0].nextAttemptAt!).getTime() + 1000;
+    const result = await manager2.processDue(futureTime);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(succeedingClient).toHaveBeenCalledTimes(1);
+
+    // createApp exposes injected WebhookManager on app.locals.webhooks
+    const store = new EscrowStore();
+    const app = createApp({ store, webhooks: manager2 });
+    expect(app.locals.webhooks).toBe(manager2);
+  });
+
+  it('sends byte-identical bodies for inline and queued delivery attempts', async () => {
+    const bodies: string[] = [];
+    const statuses = [500, 200];
+    const client = jest.fn(async (_url: URL, body: string) => {
+      bodies.push(body);
+      return { statusCode: statuses.shift() ?? 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', { contract: { id: 42, client: 'GCLIENT', freelancer: 'GFREELANCER' } });
+
+    await waitFor(() => bodies.length === 1);
+    const pending = manager.history(created.subscription.id)[0];
+    expect(pending.status).toBe('pending');
+
+    const dueAt = new Date(pending.nextAttemptAt!).getTime() + 1000;
+    const result = await manager.processDue(dueAt);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(Buffer.from(bodies[1], 'utf8')).toEqual(Buffer.from(bodies[0], 'utf8'));
   });
 });
+
+describe('webhook sequence numbers and ordered delivery', () => {
+  it('assigns monotonically increasing X-Event-Sequence per subscription and records it in history', async () => {
+    const seen: Record<string, string[]> = { a: [], b: [] };
+    const client = jest.fn(async (url: URL, _body: string, headers: Record<string, string>) => {
+      const key = url.pathname === '/a' ? 'a' : 'b';
+      seen[key].push(headers['X-Event-Sequence']);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    const subA = await manager.create({ url: 'http://localhost:12345/a', events: ['*'] });
+    const subB = await manager.create({ url: 'http://localhost:12345/b', events: ['contract.funded'] });
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => seen.a.length === 3 && seen.b.length === 1);
+    expect(seen.a).toEqual(['1', '2', '3']);
+    expect(seen.b).toEqual(['1']);
+
+    // History is newest-first
+    expect(manager.history(subA.subscription.id).map((d) => d.sequence)).toEqual([3, 2, 1]);
+    expect(manager.history(subB.subscription.id).map((d) => d.sequence)).toEqual([1]);
+  });
+
+  it('delivers ordered subscriptions strictly in FIFO order in inline retry mode', async () => {
+    const attempts: Array<{ eventType: string; seq: string }> = [];
+    let firstEventAttempts = 0;
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const eventType = headers['X-Event-Type'];
+      const seq = headers['X-Event-Sequence'];
+      attempts.push({ eventType, seq });
+      if (seq === '1') {
+        firstEventAttempts += 1;
+        return { statusCode: firstEventAttempts === 1 ? 500 : 200 };
+      }
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => new Promise((resolve) => setTimeout(resolve, 10)),
+      random: () => 0.5,
+      queueRetriesOnly: false,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered', events: ['*'], ordered: true });
+    expect(created.subscription.ordered).toBe(true);
+
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => attempts.length === 3);
+    expect(attempts).toEqual([
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'milestone.released', seq: '2' },
+    ]);
+    const history = manager.history(created.subscription.id);
+    expect(history.map((d) => ({ eventType: d.eventType, sequence: d.sequence, status: d.status }))).toEqual([
+      { eventType: 'milestone.released', sequence: 2, status: 'success' },
+      { eventType: 'contract.funded', sequence: 1, status: 'success' },
+    ]);
+  });
+
+  it('holds event 2 while event 1 is pending a retry in queueRetriesOnly mode and delivers after processDue', async () => {
+    const attempts: Array<{ eventType: string; seq: string }> = [];
+    let firstEventAttempts = 0;
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const eventType = headers['X-Event-Type'];
+      const seq = headers['X-Event-Sequence'];
+      attempts.push({ eventType, seq });
+      if (seq === '1') {
+        firstEventAttempts += 1;
+        return { statusCode: firstEventAttempts === 1 ? 500 : 200 };
+      }
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered-q', events: ['*'], ordered: true });
+    events.emit('contract.funded', {});
+    events.emit('milestone.released', {});
+
+    await waitFor(() => attempts.length === 1);
+    // Give event loop a tick to confirm event 2 is NOT attempted while event 1 is pending retry
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(attempts).toEqual([{ eventType: 'contract.funded', seq: '1' }]);
+
+    const pendingHistory = manager.history(created.subscription.id);
+    const event1 = pendingHistory.find((d) => d.sequence === 1)!;
+    const event2 = pendingHistory.find((d) => d.sequence === 2)!;
+    expect(event1.status).toBe('pending');
+    expect(event1.nextAttemptAt).toBeTruthy();
+    expect(event2.status).toBe('pending');
+    expect(event2.attempts).toBe(0);
+
+    // Advance time past event 1's nextAttemptAt and processDue
+    const future = new Date(event1.nextAttemptAt!).getTime() + 1000;
+    const result = await manager.processDue(future);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+
+    await waitFor(() => attempts.length === 3);
+    expect(attempts).toEqual([
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'contract.funded', seq: '1' },
+      { eventType: 'milestone.released', seq: '2' },
+    ]);
+    expect(manager.history(created.subscription.id).every((d) => d.status === 'success')).toBe(true);
+  });
+
+  it('advances an ordered subscription queue when event 1 fails permanently', async () => {
+    const attempts: string[] = [];
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      attempts.push(headers['X-Event-Sequence']);
+      return { statusCode: headers['X-Event-Sequence'] === '1' ? 400 : 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, queueRetriesOnly: true });
+
+    const created = await manager.create({ url: 'http://localhost:12345/ordered-fail', events: ['*'], ordered: true });
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    await waitFor(() => attempts.length === 2);
+    expect(attempts).toEqual(['1', '2']);
+    const history = manager.history(created.subscription.id);
+    expect(history.find((d) => d.sequence === 1)?.status).toBe('failed');
+    expect(history.find((d) => d.sequence === 2)?.status).toBe('success');
+  });
+
+  it('keeps concurrent delivery for unordered subscriptions', async () => {
+    let releaseFirst!: () => void;
+    const delivered: string[] = [];
+    const client = jest.fn(async (_url: URL, _body: string, headers: Record<string, string>) => {
+      const seq = headers['X-Event-Sequence'];
+      if (seq === '1') {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      }
+      delivered.push(seq);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    const created = await manager.create({ url: 'http://localhost:12345/unordered', events: ['*'] });
+    expect(created.subscription.ordered).toBe(false);
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    // Event 2 finishes while event 1 is still blocked in flight
+    await waitFor(() => delivered.includes('2'));
+    expect(delivered).toEqual(['2']);
+    releaseFirst();
+    await waitFor(() => delivered.length === 2);
+    expect(delivered).toEqual(['2', '1']);
+  });
+
+  it('does not let a blocked ordered subscription delay other subscriptions', async () => {
+    let releaseBlocked!: () => void;
+    const deliveredOther: string[] = [];
+    const client = jest.fn(async (url: URL, _body: string, headers: Record<string, string>) => {
+      if (url.pathname === '/blocked') {
+        await new Promise<void>((resolve) => { releaseBlocked = resolve; });
+        return { statusCode: 200 };
+      }
+      deliveredOther.push(`${url.pathname}:${headers['X-Event-Sequence']}`);
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    await manager.create({ url: 'http://localhost:12345/blocked', events: ['*'], ordered: true });
+    await manager.create({ url: 'http://localhost:12345/other-ordered', events: ['*'], ordered: true });
+    await manager.create({ url: 'http://localhost:12345/other-unordered', events: ['*'], ordered: false });
+
+    events.emit('contract.created', {});
+    events.emit('contract.funded', {});
+
+    await waitFor(() => deliveredOther.length === 4);
+    expect(deliveredOther.filter((e) => e.startsWith('/other-ordered:'))).toEqual(['/other-ordered:1', '/other-ordered:2']);
+    expect(deliveredOther.filter((e) => e.startsWith('/other-unordered:')).sort()).toEqual(['/other-unordered:1', '/other-unordered:2']);
+    releaseBlocked();
+  });
+
+  it('accepts, updates, and validates the ordered flag via the HTTP API', async () => {
+    process.env.WEBHOOK_ADMIN_TOKEN = 'test-admin-token';
+    try {
+      const app = createApp(new EscrowStore());
+      const auth = { Authorization: 'Bearer test-admin-token' };
+      const created = await request(app)
+        .post('/api/v1/webhook-subscriptions')
+        .set(auth)
+        .send({ url: 'http://localhost:12345/hook', events: ['*'], ordered: true })
+        .expect(201);
+      expect(created.body.ordered).toBe(true);
+
+      const updated = await request(app)
+        .patch(`/api/v1/webhook-subscriptions/${created.body.id}`)
+        .set(auth)
+        .send({ ordered: false })
+        .expect(200);
+      expect(updated.body.ordered).toBe(false);
+
+      await request(app)
+        .post('/api/v1/webhook-subscriptions')
+        .set(auth)
+        .send({ url: 'http://localhost:12345/hook', events: ['*'], ordered: 'yes' })
+        .expect(400)
+        .expect(({ body }) => expect(body.error).toBe('invalid_ordered'));
+
+      await request(app)
+        .patch(`/api/v1/webhook-subscriptions/${created.body.id}`)
+        .set(auth)
+        .send({ ordered: 1 })
+        .expect(400)
+        .expect(({ body }) => expect(body.error).toBe('invalid_ordered'));
+    } finally {
+      delete process.env.WEBHOOK_ADMIN_TOKEN;
+    }
+  });
+});
+
 
