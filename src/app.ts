@@ -1189,7 +1189,24 @@ export function createApp(
 
   const deliverWebhooks = wrap(async (req) => {
     requireCronSecret(req);
-    const result = await webhooks.processDue();
+    let limit: number | undefined;
+    if (req.query.limit !== undefined) {
+      if (typeof req.query.limit !== 'string' || !/^[1-9]\d*$/.test(req.query.limit)) {
+        throw new HttpError(400, 'invalid_limit', 'limit must be a positive integer');
+      }
+      limit = Number(req.query.limit);
+    }
+    let timeBudgetMs: number | undefined;
+    if (req.query.timeBudgetMs !== undefined) {
+      if (typeof req.query.timeBudgetMs !== 'string' || !/^[1-9]\d*$/.test(req.query.timeBudgetMs)) {
+        throw new HttpError(400, 'invalid_time_budget', 'timeBudgetMs must be a positive integer');
+      }
+      timeBudgetMs = Number(req.query.timeBudgetMs);
+    }
+    const result = await webhooks.processDue({
+      ...(limit !== undefined ? { limit } : {}),
+      ...(timeBudgetMs !== undefined ? { timeBudgetMs } : {}),
+    });
     return { ...result, checkedAt: store.currentTime() };
   });
   app.get('/api/cron/deliver-webhooks', deliverWebhooks);

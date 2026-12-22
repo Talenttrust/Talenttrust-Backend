@@ -895,6 +895,163 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
     // Call processDue at current time (before nextAttemptAt)
     const result = await manager.processDue(Date.now() - 10_000);
     expect(result.processed).toBe(0);
+    expect(result.remaining).toBe(0);
+    expect(result.timedOut).toBe(false);
+  });
+
+  it('bounds processDue by limit, processes oldest due deliveries first, and reports remaining', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    const deliveredEventIds: string[] = [];
+    const client = jest.fn(async (_url: URL, body: string) => {
+      if (failInitial) return { statusCode: 500 };
+      deliveredEventIds.push(JSON.parse(body).eventId);
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const emittedIds: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      emittedIds.push(events.emit('contract.created', { seq: i }).eventId);
+      await waitFor(() => client.mock.calls.length === i + 1);
+    }
+
+    // Advance clock past all nextAttemptAt timestamps and switch to succeeding.
+    clock += 60_000;
+    failInitial = false;
+
+    const firstBatch = await manager.processDue({ limit: 2 });
+    expect(firstBatch).toEqual({
+      processed: 2,
+      succeeded: 2,
+      failed: 0,
+      remaining: 3,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual([emittedIds[0], emittedIds[1]]);
+
+    const secondBatch = await manager.processDue({ limit: 2 });
+    expect(secondBatch).toEqual({
+      processed: 2,
+      succeeded: 2,
+      failed: 0,
+      remaining: 1,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual([emittedIds[0], emittedIds[1], emittedIds[2], emittedIds[3]]);
+
+    const finalBatch = await manager.processDue({ limit: 10 });
+    expect(finalBatch).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      remaining: 0,
+      timedOut: false,
+    });
+    expect(deliveredEventIds).toEqual(emittedIds);
+    expect(manager.history(created.subscription.id).every((d) => d.status === 'success')).toBe(true);
+  });
+
+  it('stops processDue with timedOut: true when timeBudgetMs is exhausted', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    const client = jest.fn(async () => {
+      if (failInitial) return { statusCode: 500 };
+      clock += 60;
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    for (let i = 0; i < 5; i += 1) {
+      clock += 1000;
+      events.emit('contract.created', { seq: i });
+      await waitFor(() => client.mock.calls.length === i + 1);
+    }
+
+    clock += 60_000;
+    failInitial = false;
+
+    const result = await manager.processDue({ timeBudgetMs: 100 });
+    expect(result.timedOut).toBe(true);
+    expect(result.processed).toBe(2);
+    expect(result.succeeded).toBe(2);
+    expect(result.failed).toBe(0);
+    expect(result.remaining).toBe(3);
+  });
+
+  it('runs up to concurrency deliveries across subscriptions while serializing per subscription', async () => {
+    let clock = Date.parse('2026-01-01T00:00:00.000Z');
+    let failInitial = true;
+    let activeTotal = 0;
+    let maxActiveTotal = 0;
+    const activeByUrl = new Map<string, number>();
+    const maxActiveByUrl = new Map<string, number>();
+
+    const client = jest.fn(async (url: URL) => {
+      if (failInitial) return { statusCode: 500 };
+      const key = url.pathname;
+      activeTotal += 1;
+      maxActiveTotal = Math.max(maxActiveTotal, activeTotal);
+      const perUrl = (activeByUrl.get(key) ?? 0) + 1;
+      activeByUrl.set(key, perUrl);
+      maxActiveByUrl.set(key, Math.max(maxActiveByUrl.get(key) ?? 0, perUrl));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      activeByUrl.set(key, (activeByUrl.get(key) ?? 1) - 1);
+      activeTotal -= 1;
+      return { statusCode: 200 };
+    });
+
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => clock,
+    });
+
+    // 5 subscriptions, 2 events -> 10 due deliveries (2 per subscription).
+    for (let s = 1; s <= 5; s += 1) {
+      await manager.create({ url: `http://localhost:12345/sub-${s}`, events: ['*'] });
+    }
+    events.emit('contract.created', { seq: 1 });
+    await waitFor(() => client.mock.calls.length === 5);
+    clock += 1000;
+    events.emit('contract.created', { seq: 2 });
+    await waitFor(() => client.mock.calls.length === 10);
+
+    clock += 60_000;
+    failInitial = false;
+
+    const result = await manager.processDue({ concurrency: 4 });
+    expect(result).toEqual({
+      processed: 10,
+      succeeded: 10,
+      failed: 0,
+      remaining: 0,
+      timedOut: false,
+    });
+    expect(maxActiveTotal).toBeLessThanOrEqual(4);
+    expect(maxActiveTotal).toBeGreaterThan(1);
+    for (let s = 1; s <= 5; s += 1) {
+      expect(maxActiveByUrl.get(`/sub-${s}`)).toBe(1);
+    }
   });
 });
 

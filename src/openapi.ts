@@ -707,20 +707,27 @@ const spec = {
         tags: ['Cron'],
         summary: 'Process due webhook retries',
         description:
-          'Periodic sweep (Vercel cron) that processes due webhook retry attempts. ' +
+          'Periodic sweep (Vercel cron) that processes due webhook retry attempts bounded by batch size and time budget. ' +
           'Also accepts POST. Requires `Authorization: Bearer <CRON_SECRET>`; returns 404 when `CRON_SECRET` is not configured.',
-        parameters: [{ name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } }],
+        parameters: [
+          { name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 100 } },
+          { name: 'timeBudgetMs', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 8000 } },
+        ],
         responses: {
           ...ok('Sweep result', {
             type: 'object',
-            required: ['processed', 'succeeded', 'failed', 'checkedAt'],
+            required: ['processed', 'succeeded', 'failed', 'remaining', 'timedOut', 'checkedAt'],
             properties: {
               processed: { type: 'integer' },
               succeeded: { type: 'integer' },
               failed: { type: 'integer' },
+              remaining: { type: 'integer' },
+              timedOut: { type: 'boolean' },
               checkedAt: { type: 'string', format: 'date-time' },
             },
           }),
+          400: errorResponse('Invalid query parameters'),
           401: errorResponse('Invalid or missing bearer secret (cron_unauthorized)'),
           404: errorResponse('Cron secret is not configured'),
         },
