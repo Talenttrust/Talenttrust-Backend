@@ -162,3 +162,55 @@ That sequence is implemented across the following files:
 - [src/services/auth.service.ts](src/services/auth.service.ts)
 - [src/db/database.ts](src/db/database.ts)
 - [src/db/migrations.ts](src/db/migrations.ts)
+
+## 8. Pluggable wallet auth state store (`AuthStateStore`)
+
+For wallet-signature auth (`GET /api/v1/auth/challenge`, `POST /api/v1/auth/token`, and `POST /api/v1/auth/logout`), challenge nonces and revoked JWT `jti` entries are stored through the async `AuthStateStore` interface defined in [src/auth/revocation.ts](src/auth/revocation.ts):
+
+```ts
+export interface AuthStateStore {
+  markNonceUsed(nonce: string, ttlMs: number): Promise<boolean>;
+  revoke(jti: string, untilMs: number): Promise<void>;
+  isRevoked(jti: string): Promise<boolean>;
+}
+```
+
+By default, `createApp()` instantiates `InMemoryAuthStateStore`, which keeps bounded in-memory LRU maps per process. On multi-instance or serverless deployments (such as Vercel), inject a shared `AuthStateStore` via `AppDeps.authStateStore` so challenge replay protection and logout revocations apply across all instances.
+
+### Plugging in a Redis-style adapter
+
+No extra runtime dependency is required by the core package. Wrap your existing Redis client (`ioredis`, `node-redis`, Upstash REST, etc.) in an `AuthStateStore` adapter using atomic `SET ... NX PX` for nonces and `PXAT` for revocations:
+
+```ts
+import { createApp } from './app';
+import type { AuthStateStore } from './auth/revocation';
+
+interface RedisLike {
+  set(key: string, value: string, ...args: (string | number)[]): Promise<string | null>;
+  exists(key: string): Promise<number>;
+}
+
+export function createRedisAuthStateStore(redis: RedisLike, prefix = 'talenttrust:auth:'): AuthStateStore {
+  return {
+    async markNonceUsed(nonce: string, ttlMs: number): Promise<boolean> {
+      if (ttlMs <= 0) return true;
+      // Atomic check-and-set: returns 'OK' only on first write, null on replay.
+      const res = await redis.set(`${prefix}nonce:${nonce}`, '1', 'PX', ttlMs, 'NX');
+      return res === 'OK';
+    },
+    async revoke(jti: string, untilMs: number): Promise<void> {
+      if (untilMs <= Date.now()) return;
+      await redis.set(`${prefix}revoked:${jti}`, '1', 'PXAT', untilMs);
+    },
+    async isRevoked(jti: string): Promise<boolean> {
+      return (await redis.exists(`${prefix}revoked:${jti}`)) > 0;
+    },
+  };
+}
+
+const app = createApp({
+  authStateStore: createRedisAuthStateStore(redisClient),
+});
+```
+
+Any custom adapter can be verified against the shared-store contract test suite (`runAuthStateStoreContractTests`) in [tests/auth.test.ts](tests/auth.test.ts).

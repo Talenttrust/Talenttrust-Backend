@@ -109,6 +109,31 @@ service silently uses the built-in defaults. A `console.warn` message is
 emitted at startup listing the validation failure reason so operators can
 diagnose misconfiguration without causing a service outage.
 
+## Store snapshots
+
+When `STORE_SNAPSHOT_PATH` is set, the backend periodically persists in-memory
+state—contracts, templates, reputation, reviews, audit log, webhook
+subscriptions, and pending webhook deliveries—to a JSON snapshot file and
+restores it on startup.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `STORE_SNAPSHOT_PATH` | _(unset)_ | File path for atomic JSON store snapshots. |
+| `STORE_SNAPSHOT_INTERVAL_MS` | `30000` | Periodic flush interval in milliseconds (positive integer). |
+
+### Security warning
+
+> **Warning:** Snapshot files (schema version 2+) contain **webhook signing
+> secrets** (including active grace-period rotation secrets) and queued event
+> payloads in plaintext JSON.
+
+- Snapshots are written atomically with file mode `0600` (owner read/write only).
+- Ensure the snapshot file and its parent directory remain restricted (`chmod 600`
+  on the file) and are never committed to version control, served publicly, or
+  stored on world-readable volumes.
+- Schema version 1 snapshots (without a `webhooks` section) remain readable for
+  backward compatibility and load with an empty webhook state.
+
 ## Rate limiting
 
 The HTTP rate limiter uses a pluggable async `RateLimitStore`
