@@ -1335,6 +1335,25 @@ const spec = {
         },
       },
     },
+    '/api/v1/parties/{address}/stream': {
+      get: {
+        tags: ['Contracts'],
+        summary: 'Stream escrow events for one wallet',
+        security: [{ bearerAuth: [] }],
+        description:
+          'Opens a Server-Sent Events stream for all existing and future contracts where the wallet is client or freelancer. When auth is enabled use a matching wallet token. A heartbeat is sent every 15 seconds. SSE_MAX_CONNECTIONS_PER_ADDRESS defaults to 5. Send `Last-Event-ID` to replay retained events; the per-process replay buffer holds up to 500 events.',
+        parameters: [
+          addressParam,
+          { name: 'Last-Event-ID', in: 'header', required: false, schema: { type: 'string' }, description: 'Resume after this event ID.' },
+        ],
+        responses: {
+          200: { description: 'SSE stream; each message has an event type, event ID, and public JSON data.', content: { 'text/event-stream': { schema: { type: 'string' } } } },
+          401: errorResponse('Missing or invalid wallet token'),
+          403: errorResponse('Token belongs to another wallet'),
+          503: errorResponse('SSE connection limit reached or server is draining'),
+        },
+      },
+    },
     '/api/v1/contracts/{id}/stream': {
       get: {
         tags: ['Contracts'],
