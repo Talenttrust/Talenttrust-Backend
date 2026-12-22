@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { AuditStore } from '../src/audit';
+import { RateLimiter } from '../src/rateLimit';
 
 describe('TalentTrust API', () => {
   const app = createApp(new EscrowStore());
@@ -416,6 +418,151 @@ describe('TalentTrust API', () => {
 
     it('history returns 404 for a truly unknown contract id with no audit entries', async () => {
       await request(app).get('/api/v1/contracts/99999/history').expect(404);
+    });
+
+    describe('Incremental verification', () => {
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+
+      it('second verify() with no new entries does no hashing', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 5; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          const first = audit.verify();
+          expect(first).toEqual({ valid: true, entries: 5, truncatedBeforeSeq: null, maxEntries: 100_000 });
+          expect(hashSpy).toHaveBeenCalledTimes(5);
+
+          hashSpy.mockClear();
+          const second = audit.verify();
+          expect(second).toEqual(first);
+          expect(hashSpy).not.toHaveBeenCalled();
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('only hashes newly appended entries on subsequent verify() calls', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 4; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          expect(audit.verify().valid).toBe(true);
+          expect(hashSpy).toHaveBeenCalledTimes(4);
+
+          // Append 2 new entries (each append hashes once; clear spy before verify)
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: 4 } });
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: 5 } });
+          hashSpy.mockClear();
+
+          const res = audit.verify();
+          expect(res).toEqual({ valid: true, entries: 6, truncatedBeforeSeq: null, maxEntries: 100_000 });
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('still detects tampering through _tamperWithEntry after a cached verify()', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 4; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: { ...state }, details: { i } });
+        }
+
+        expect(audit.verify().valid).toBe(true);
+
+        audit._tamperWithEntry(2, (entry) => {
+          entry.after.fundedAmount = 9999;
+        });
+
+        const res = audit.verify();
+        expect(res.valid).toBe(false);
+        expect(res.brokenAt).toBe(2);
+      });
+
+      it('resets watermark on loadSnapshot and when entries are evicted past it', () => {
+        const audit = new AuditStore(3);
+        for (let i = 0; i < 3; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+        expect(audit.verify().valid).toBe(true);
+
+        // Evict all 3 previously verified entries so eviction passes the watermark (seq 3)
+        for (let i = 0; i < 3; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: i + 3 } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          const afterEvict = audit.verify();
+          expect(afterEvict).toEqual({ valid: true, entries: 3, truncatedBeforeSeq: 1, maxEntries: 3 });
+          expect(hashSpy).toHaveBeenCalledTimes(3);
+
+          // loadSnapshot resets watermark & cache
+          const snap = audit.toSnapshot();
+          audit.loadSnapshot(snap);
+          hashSpy.mockClear();
+
+          const afterLoad = audit.verify();
+          expect(afterLoad).toEqual({ valid: true, entries: 3, truncatedBeforeSeq: 1, maxEntries: 3 });
+          expect(hashSpy).toHaveBeenCalledTimes(3);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('?full=true forces a full rehash and is subject to the auth rate limit policy', async () => {
+        const store = new EscrowStore();
+        const rateLimiter = new RateLimiter({
+          enabled: true,
+          windowMs: 60_000,
+          limits: { default: 100, auth: 2, tx: 60, chain: 60 },
+        });
+        const limitedApp = createApp({ store, rateLimiter });
+
+        const { body: created } = await request(limitedApp)
+          .post('/api/v1/contracts')
+          .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] })
+          .expect(201);
+        await request(limitedApp).post(`/api/v1/contracts/${created.id}/deposit`).send({ amount: 100 }).expect(200);
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          // First regular verify hashes both entries
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // Second regular verify uses cache (0 hashes) and does not consume auth budget
+          hashSpy.mockClear();
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+          expect(hashSpy).not.toHaveBeenCalled();
+
+          // ?full=true forces a full rehash (2 hashes) — 1st of 2 allowed by auth policy
+          hashSpy.mockClear();
+          const full1 = await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(200);
+          expect(full1.body.valid).toBe(true);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // 2nd ?full=true — allowed
+          hashSpy.mockClear();
+          await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(200);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // 3rd ?full=true — rate limited by auth policy (429)
+          const limited = await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(429);
+          expect(limited.body.error).toBe('rate_limited');
+
+          // Regular verify still succeeds (uses default policy, not auth)
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
     });
   });
 });

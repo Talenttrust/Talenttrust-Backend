@@ -1124,7 +1124,17 @@ export function createApp(
 
   // --- Audit log ---
   v1.use(createContractsRouter({ segment: 'history', ...contractRouteDeps }));
-  v1.get('/audit/verify', wrap(() => store.audit.verify()));
+  const auditFullRateLimit = rateLimit('auth');
+  v1.get(
+    '/audit/verify',
+    (req, res, next) => {
+      if (req.query.full === 'true') {
+        return auditFullRateLimit(req, res, next);
+      }
+      next();
+    },
+    wrap((req) => store.audit.verify({ full: req.query.full === 'true' })),
+  );
 
   // --- Admin dispute queue (ADMIN_READ_TOKEN or admin:read API key) ---
   const disputeNow = () => new Date(store.currentTime());

@@ -587,6 +587,15 @@ const spec = {
       get: {
         tags: ['Audit'],
         summary: 'Verify the integrity of the hash-chained audit log',
+        parameters: [
+          {
+            name: 'full',
+            in: 'query',
+            schema: { type: 'boolean', default: false },
+            description:
+              'When true, forces a full rehash of all retained entries instead of incremental verification (subject to the stricter auth rate limit).',
+          },
+        ],
         responses: ok('Verification result', {
           type: 'object',
           properties: {
