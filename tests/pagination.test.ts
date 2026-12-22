@@ -167,6 +167,34 @@ describe('contract list pagination, sorting and filters', () => {
     expect(beforeAll.body.data.length).toBe(2);
   });
 
+  it('validates and normalizes createdAfter/createdBefore ISO dates', async () => {
+    const store = new EscrowStore(() => new Date('2023-12-31T23:00:00.000Z'));
+    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+    const app = createApp(store);
+
+    for (const value of ['yesterday', '2024-1-5', '2024-02-30']) {
+      const invalid = await request(app).get(`/api/v1/contracts?createdAfter=${encodeURIComponent(value)}`);
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.error).toBe('invalid_query');
+    }
+
+    const dateOnly = await request(app).get('/api/v1/contracts?createdAfter=2023-12-31');
+    expect(dateOnly.status).toBe(200);
+    expect(dateOnly.body.data).toHaveLength(1);
+
+    const offset = await request(app).get(
+      `/api/v1/contracts?createdAfter=${encodeURIComponent('2024-01-01T00:00:00+02:00')}`,
+    );
+    expect(offset.status).toBe(200);
+    expect(offset.body.data).toHaveLength(1);
+
+    const reversed = await request(app).get(
+      `/api/v1/contracts?createdAfter=${encodeURIComponent('2024-01-02')}&createdBefore=${encodeURIComponent('2024-01-01')}`,
+    );
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error).toBe('invalid_query');
+  });
+
   it('rejects limit=0 and limit=101', async () => {
     const app = createApp({ store: new EscrowStore().seed() });
     const zero = await request(app).get('/api/v1/contracts?limit=0');
