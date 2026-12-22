@@ -13,6 +13,7 @@ export interface WebhookSubscriptionPublic {
   url: string;
   events: string[];
   filter?: WebhookSubscriptionFilter;
+  ordered: boolean;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -60,6 +61,7 @@ export interface WebhookDelivery {
   subscriptionId: string;
   eventId: string;
   eventType: string;
+  sequence: number;
   status: WebhookDeliveryStatus;
   attempts: number;
   statusCode?: number;
@@ -355,6 +357,12 @@ export class WebhookManager {
   private readonly deliveriesBySubscription = new Map<string, WebhookDeliveryRecord[]>();
   // Serialized event body per delivery (kept out of the public record, trimmed with history).
   private readonly payloads = new Map<string, string>();
+  // Monotonically increasing sequence counter per subscription.
+  private readonly sequences = new Map<string, number>();
+  // Per-subscription FIFO queues for ordered subscriptions.
+  private readonly orderedQueues = new Map<string, WebhookDeliveryRecord[]>();
+  // Ordered subscriptions currently draining their FIFO queue.
+  private readonly activeOrderedSubscriptions = new Set<string>();
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -376,12 +384,13 @@ export class WebhookManager {
     events.on((event) => { void this.dispatch(event); });
   }
 
-  async create(input: { url?: unknown; events?: unknown; eventType?: unknown; filter?: unknown }): Promise<{ subscription: WebhookSubscriptionPublic; secret: string }> {
+  async create(input: { url?: unknown; events?: unknown; eventType?: unknown; filter?: unknown; ordered?: unknown }): Promise<{ subscription: WebhookSubscriptionPublic; secret: string }> {
     const filter = this.parseFilter(input.filter);
+    const ordered = this.parseOrdered(input.ordered) ?? false;
     const url = await validateWebhookUrl(String(input.url ?? ''), undefined, this.resolver);
     const events = this.parseEvents(input.events ?? input.eventType);
     const now = new Date(this.now()).toISOString();
-    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), active: true, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
+    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), ordered, active: true, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
     this.subscriptions.set(subscription.id, subscription);
     return { subscription: publicSubscription(subscription), secret: subscription.secret };
   }
@@ -389,14 +398,31 @@ export class WebhookManager {
   list(): WebhookSubscriptionPublic[] { return [...this.subscriptions.values()].map(publicSubscription); }
   get(id: string): WebhookSubscriptionPublic { return publicSubscription(this.require(id)); }
 
-  async update(id: string, input: { url?: unknown; events?: unknown; eventType?: unknown; active?: unknown; filter?: unknown }): Promise<WebhookSubscriptionPublic> {
+  async update(id: string, input: { url?: unknown; events?: unknown; eventType?: unknown; active?: unknown; filter?: unknown; ordered?: unknown }): Promise<WebhookSubscriptionPublic> {
     const subscription = this.require(id);
     const filter = input.filter === undefined ? undefined : this.parseFilter(input.filter);
+    const ordered = this.parseOrdered(input.ordered);
     if (input.url !== undefined) subscription.url = (await validateWebhookUrl(String(input.url), undefined, this.resolver)).toString();
     if (input.events !== undefined || input.eventType !== undefined) subscription.events = this.parseEvents(input.events ?? input.eventType);
     if (input.filter !== undefined) {
       if (filter) subscription.filter = filter;
       else delete subscription.filter;
+    }
+    if (ordered !== undefined) {
+      const wasOrdered = subscription.ordered;
+      subscription.ordered = ordered;
+      if (wasOrdered && !ordered) {
+        const queued = this.orderedQueues.get(id);
+        this.orderedQueues.delete(id);
+        if (queued) {
+          for (const delivery of queued) {
+            if (delivery.status === 'pending' && delivery.attempts === 0) {
+              const body = this.payloads.get(delivery.id) ?? JSON.stringify(delivery.event);
+              void this.attempt(subscription, delivery, body);
+            }
+          }
+        }
+      }
     }
     if (input.active !== undefined) {
       if (typeof input.active !== 'boolean') throw new HttpError(400, 'invalid_active', 'active must be boolean');
@@ -406,7 +432,13 @@ export class WebhookManager {
     return publicSubscription(subscription);
   }
 
-  remove(id: string): { id: string; deleted: true } { this.require(id); this.subscriptions.delete(id); return { id, deleted: true }; }
+  remove(id: string): { id: string; deleted: true } {
+    this.require(id);
+    this.subscriptions.delete(id);
+    this.orderedQueues.delete(id);
+    this.sequences.delete(id);
+    return { id, deleted: true };
+  }
 
   rotateSecret(id: string, graceSeconds: number = 86400): { subscription: WebhookSubscriptionPublic; secret: string } {
     const subscription = this.require(id);
@@ -454,6 +486,12 @@ export class WebhookManager {
     return [...new Set(values as string[])];
   }
 
+  private parseOrdered(raw: unknown): boolean | undefined {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'boolean') throw new HttpError(400, 'invalid_ordered', 'ordered must be boolean');
+    return raw;
+  }
+
   private parseFilter(raw: unknown): WebhookSubscriptionFilter | undefined {
     if (raw === undefined || raw === null) return undefined;
     const invalid = () => { throw new HttpError(400, 'invalid_filter', 'filter must contain parties, contractIds, and/or escrowId arrays with at most 50 entries each'); };
@@ -498,23 +536,78 @@ export class WebhookManager {
       throw new HttpError(409, 'delivery_pending', 'Webhook delivery is still pending');
     }
     const delivery = this.recordDelivery(subscription, original.eventId, original.eventType, body, original.id);
-    void this.attempt(subscription, delivery, body);
+    if (subscription.ordered) {
+      this.enqueueOrdered(subscription.id, delivery);
+      void this.drainOrderedQueue(subscription.id);
+    } else {
+      void this.attempt(subscription, delivery, body);
+    }
     return publicDelivery(delivery);
   }
 
   private async deliver(subscription: WebhookSubscription, event: EscrowEvent): Promise<void> {
     const body = JSON.stringify(event);
     const delivery = this.recordDelivery(subscription, event.eventId, event.eventType, body);
+    if (subscription.ordered) {
+      this.enqueueOrdered(subscription.id, delivery);
+      await this.drainOrderedQueue(subscription.id);
+      return;
+    }
     await this.attempt(subscription, delivery, body);
+  }
+
+  private enqueueOrdered(subscriptionId: string, delivery: WebhookDeliveryRecord): void {
+    const queue = this.orderedQueues.get(subscriptionId);
+    if (queue) queue.push(delivery);
+    else this.orderedQueues.set(subscriptionId, [delivery]);
+  }
+
+  private async drainOrderedQueue(subscriptionId: string): Promise<void> {
+    if (this.activeOrderedSubscriptions.has(subscriptionId)) return;
+    this.activeOrderedSubscriptions.add(subscriptionId);
+    try {
+      while (true) {
+        const queue = this.orderedQueues.get(subscriptionId);
+        if (!queue || queue.length === 0) break;
+        const head = queue[0];
+        if (head.status !== 'pending') {
+          queue.shift();
+          continue;
+        }
+        // In queueRetriesOnly mode, a pending head with nextAttemptAt set is waiting for processDue().
+        if (head.nextAttemptAt !== null && head.nextAttemptAt !== undefined) {
+          break;
+        }
+        const subscription = this.subscriptions.get(subscriptionId);
+        if (!subscription) {
+          queue.shift();
+          continue;
+        }
+        const body = this.payloads.get(head.id) ?? JSON.stringify(head.event);
+        await this.attempt(subscription, head, body);
+        if (head.status === 'pending') {
+          // Still pending a scheduled retry; keep at head of queue until processDue() resolves it.
+          break;
+        }
+        queue.shift();
+      }
+    } finally {
+      this.activeOrderedSubscriptions.delete(subscriptionId);
+      const queue = this.orderedQueues.get(subscriptionId);
+      if (queue && queue.length === 0) this.orderedQueues.delete(subscriptionId);
+    }
   }
 
   private recordDelivery(subscription: WebhookSubscription, eventId: string, eventType: string, body: string, redeliveryOf?: string): WebhookDeliveryRecord {
     const now = new Date(this.now()).toISOString();
+    const sequence = (this.sequences.get(subscription.id) ?? 0) + 1;
+    this.sequences.set(subscription.id, sequence);
     const delivery: WebhookDeliveryRecord = {
       id: randomUUID(),
       subscriptionId: subscription.id,
       eventId,
       eventType,
+      sequence,
       status: 'pending',
       attempts: 0,
       nextAttemptAt: null,
@@ -563,6 +656,7 @@ export class WebhookManager {
             'X-Event-Type': delivery.eventType,
             'X-Event-ID': delivery.eventId,
             'X-Delivery-ID': delivery.id,
+            'X-Event-Sequence': String(delivery.sequence),
           },
           5000,
         );
@@ -616,6 +710,9 @@ export class WebhookManager {
         delivery.nextAttemptAt &&
         new Date(delivery.nextAttemptAt).getTime() <= currentNow
       ) {
+        const queue = this.orderedQueues.get(delivery.subscriptionId);
+        if (queue && queue[0]?.id !== delivery.id) continue;
+        if (this.activeOrderedSubscriptions.has(delivery.subscriptionId)) continue;
         dueDeliveries.push(delivery);
       }
     }
@@ -636,6 +733,7 @@ export class WebhookManager {
     let succeeded = 0;
     let failed = 0;
     let timedOut = false;
+    const subscriptionsToDrain = new Set<string>();
 
     const deliverOne = async (record: WebhookDeliveryRecord): Promise<void> => {
       record.attempts += 1;
@@ -665,6 +763,7 @@ export class WebhookManager {
             'X-Event-Type': record.event.eventType,
             'X-Event-ID': record.event.eventId,
             'X-Delivery-ID': record.id,
+            'X-Event-Sequence': String(record.sequence),
           },
           5000,
         );
@@ -674,6 +773,11 @@ export class WebhookManager {
           record.status = 'success';
           record.nextAttemptAt = null;
           succeeded += 1;
+          const queue = this.orderedQueues.get(record.subscriptionId);
+          if (queue && queue[0]?.id === record.id) {
+            queue.shift();
+            subscriptionsToDrain.add(record.subscriptionId);
+          }
           return;
         }
 
@@ -683,6 +787,11 @@ export class WebhookManager {
           record.status = 'failed';
           record.nextAttemptAt = null;
           failed += 1;
+          const queue = this.orderedQueues.get(record.subscriptionId);
+          if (queue && queue[0]?.id === record.id) {
+            queue.shift();
+            subscriptionsToDrain.add(record.subscriptionId);
+          }
           return;
         }
         retryAfterMs = response.retryAfterMs;
@@ -699,6 +808,11 @@ export class WebhookManager {
         record.status = 'failed';
         record.nextAttemptAt = null;
         failed += 1;
+        const queue = this.orderedQueues.get(record.subscriptionId);
+        if (queue && queue[0]?.id === record.id) {
+          queue.shift();
+          subscriptionsToDrain.add(record.subscriptionId);
+        }
       }
     };
 
@@ -731,6 +845,10 @@ export class WebhookManager {
 
         pump();
       });
+    }
+
+    if (subscriptionsToDrain.size > 0) {
+      await Promise.all([...subscriptionsToDrain].map((subscriptionId) => this.drainOrderedQueue(subscriptionId)));
     }
 
     this.trimHistory();
