@@ -69,12 +69,12 @@ When the escrow contract is paused on-chain (`is_paused`, cached for `PAUSE_CHEC
 | GET | `/api/v1/contracts/:id/receipt` | Get detached signed JWS receipt for contract state |
 | POST | `/api/v1/receipts/verify` | Verify JWS receipt and check against current state |
 | GET/POST | `/api/cron/expire-contracts` | Authenticated daily sweep of due unfunded contracts |
-| GET/POST | `/api/cron/reconcile-parity` | Authenticated parity reconciliation for all linked contracts (bounded concurrency and time budget); reports in-sync/drifted/unreachable counts and drifted contract IDs, emits `contract.drift_detected`, and updates parity metrics |
+| GET/POST | `/api/cron/reconcile-parity` | Authenticated parity reconciliation for all linked contracts (bounded concurrency and time budget, least recently verified first); reports in-sync/drifted/unreachable/skipped counts and drifted contract IDs, emits `contract.drift_detected`, and updates parity metrics |
 | GET | `/api/v1/disputes` | Admin dispute queue (`?status=`, `?sort=`, `?overdue=`, `?limit=`, `?cursor=`), requires `Authorization: Bearer $ADMIN_READ_TOKEN` or a scoped API key with `admin:read` |
 | GET | `/api/v1/disputes/:contractId` | Dispute view for one contract (404 if it never had a dispute), same auth |
 | POST | `/api/v1/tx/submit` | Validate and relay a signed escrow transaction (`{ "xdr": "..." }`) |
 | GET | `/api/v1/tx` | List recent relayed transactions (`?limit=`) |
-| GET | `/api/v1/tx/:hash` | Transaction status, decoded `returnValue` and `contractError` (`?wait=true` long-polls up to 20s) |
+| GET | `/api/v1/tx/:hash` | Transaction status, decoded `returnValue` and `contractError` (`?wait=true` long-polls up to `TX_WAIT_TIMEOUT_MS`, default 20s) |
 | POST/GET | `/api/v1/webhook-subscriptions` | Create or list signed webhook subscriptions |
 | GET/PATCH/DELETE | `/api/v1/webhook-subscriptions/:id` | Manage a subscription without exposing its secret |
 | POST | `/api/v1/webhook-subscriptions/:id/rotate-secret` | Rotate a subscription secret |
@@ -351,17 +351,17 @@ Configuration (all optional, see `.env.example`): `PORT`, `LOG_LEVEL` (debug|inf
 `SEED_DEMO_DATA` (seeds demo contracts into the default store on startup; default `true`, set to `false` to start empty),
 `METRICS_TOKEN` (protects `GET /metrics`; when unset the endpoint is disabled),
 `CURSOR_SECRET` (signs contract-list cursors; defaults to `HMAC-SHA256(AUTH_SECRET, "cursor")` when `AUTH_SECRET` is set, or a random per-process secret otherwise with a one-time production warning), `REQUIRE_IF_MATCH` (`true` makes `If-Match` mandatory on contract mutations),
-`INDEXER_START_LEDGER` (first ledger to index; defaults to the RPC retention window), `API_KEYS` (scoped API keys, see below), `SSE_MAX_CONNECTIONS` (maximum concurrent contract event streams per app process; default 100), `HEALTH_CHECK_TIMEOUT_MS` (per readiness check, default 2000), `HEALTH_CACHE_MS` (readiness
+`INDEXER_START_LEDGER` (first ledger to index; defaults to the RPC retention window), `API_KEYS` (scoped API keys, see below), `SSE_MAX_CONNECTIONS` (maximum concurrent event streams per app process; default 100), `SSE_MAX_CONNECTIONS_PER_ADDRESS` (maximum concurrent streams per wallet; default 5), `HEALTH_CHECK_TIMEOUT_MS` (per readiness check, default 2000), `HEALTH_CACHE_MS` (readiness
 `ESCROW_CONTRACT_ID`, `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE`, `TX_TIMEOUT_SECONDS`, `FRONTEND_URL`, `IDEMPOTENCY_REQUIRED`, `AUTH_SECRET`, `AUTH_REQUIRED`, `ENABLE_DEMO_CHAIN_FIXTURE` (enables the local `DEMO_ESCROW_3` fixture for `escrowId: "3"` in `SorobanRpcChainReader`; defaults to `true` when `NODE_ENV` is `development` or `test`, and `false` in `production`),
 `BODY_LIMIT` (maximum request body size, default `100kb`), `CORS_ORIGINS` (extra comma-separated CORS origins), `INDEXER_INTERVAL_MS` (event-indexer poll interval for the long-running server, 0 = off),
 `INDEXER_START_LEDGER` (first ledger to index; defaults to the RPC retention window), `INDEXER_MAX_RUN_MS` (maximum execution time budget per indexer run in milliseconds, default 8000), `INDEXER_MAX_PAGES` (maximum event pages fetched per run, default 5), `API_KEYS` (scoped API keys, see below), `HEALTH_CHECK_TIMEOUT_MS` (per readiness check, default 2000), `HEALTH_CACHE_MS` (readiness
-result cache, default 10000), `REPUTATION_PRIOR_WEIGHT` (Bayesian prior weight C, default 5), `RPC_TIMEOUT_MS` (default 4000), `TX_CACHE_MAX` (recent relayed transactions kept, default 200), `CHAIN_READ_TTL_MS` (cache for the
+result cache, default 10000), `REPUTATION_PRIOR_WEIGHT` (Bayesian prior weight C, default 5), `RPC_TIMEOUT_MS` (default 4000), `TX_CACHE_MAX` (recent relayed transactions kept, default 200), `TX_WAIT_TIMEOUT_MS` (long-poll ceiling for `GET /api/v1/tx/:hash?wait=true`, default 20000), `TX_POLL_INTERVAL_MS` (RPC poll interval while long-polling, default 1000; must not exceed `TX_WAIT_TIMEOUT_MS`), `TX_MAX_CONCURRENT_WAITS` (concurrent long-poll requests per process, default 25), `TX_RETRY_AFTER_SECONDS` (Retry-After on `TRY_AGAIN_LATER`/RPC unavailability, default 5), `CHAIN_READ_TTL_MS` (cache for the
 `/api/v1/chain/contracts` and `/api/v1/chain/reputation` read-through endpoints, default 5000; identical concurrent
 reads share one simulation and each client may make 60 chain reads per minute), `CHAIN_STATUS_TTL_MS`
 (default 15000), `CHAIN_REFRESH_MIN_INTERVAL_MS` (default 5000),
 `RECEIPT_SIGNING_SECRET` (Stellar `S...` ed25519 seed), and `CRON_SECRET` (required to authenticate
 `GET`/`POST /api/cron/expire-contracts` and `/api/cron/index-events`). New contracts default to a funding deadline 14 days after
-creation; explicit deadlines must be between one hour and 90 days in the future. GET/POST /api/cron/reconcile-parity (same CRON_SECRET bearer auth) checks every linked contract against the chain with bounded concurrency (5) and a time budget, returning counts (checked, inSync, drifted, unreachable), driftedContractIds, and 	imedOut; per-contract chain failures do not abort the run. Drifted contracts emit contract.drift_detected and update gauges escrow_parity_drift_contracts and escrow_parity_last_run_timestamp_seconds. Contracts still unfunded
+creation; explicit deadlines must be between one hour and 90 days in the future. GET/POST /api/cron/reconcile-parity (same CRON_SECRET bearer auth) checks every linked contract against the chain with bounded concurrency (`PARITY_RECONCILE_CONCURRENCY`, default 5) and a time budget (`PARITY_RECONCILE_TIME_BUDGET_MS`, default 25000 ms), ordered least recently verified first so consecutive runs cover the whole set, returning counts (checked, inSync, drifted, unreachable, skipped), driftedContractIds, and timedOut; per-contract chain failures do not abort the run. Drifted contracts emit contract.drift_detected and update gauges escrow_parity_drift_contracts and escrow_parity_last_run_timestamp_seconds. Contracts still unfunded
 (`Created`) at their deadline become `Expired` (lazily on read and by the daily Vercel cron sweep); any
 partial funding is reported as `refundableAmount`/`refundableAmountUnits`. A client can extend a deadline
 through the endpoint above.
@@ -402,12 +402,12 @@ Routes that take a body (`POST /api/v1/contracts` and `/extend-deadline`, `/depo
 
 ## Snapshot persistence (self-hosted)
 
-For self-hosted deployments running `src/index.ts`, set `STORE_SNAPSHOT_PATH` to persist `EscrowStore` state (contracts, revisions, templates, reputation, reviews, ID counters, and the hash-chained audit log) to a JSON file without introducing a database dependency.
+For self-hosted deployments running `src/index.ts`, set `STORE_SNAPSHOT_PATH` to persist `EscrowStore` state (contracts, revisions, templates, reputation, reviews, ID counters, and the hash-chained audit log) and the indexer state (Soroban event cursor and up to 10,000 decoded events) to a JSON file without introducing a database dependency.
 
 - `STORE_SNAPSHOT_PATH`: path to the snapshot file (unset = disabled, pure in-memory mode).
 - `STORE_SNAPSHOT_INTERVAL_MS`: periodic flush interval in milliseconds (default `30000`).
 
-Snapshots are written atomically (temp file in the same directory + rename) on each interval and on graceful shutdown (`SIGTERM`/`SIGINT`). On startup, an existing snapshot is loaded and validated (including `schemaVersion` and the audit hash chain); a corrupt or newer-version file aborts startup immediately with a clear error.
+Snapshots are written atomically (temp file in the same directory + rename) on each interval and on graceful shutdown (`SIGTERM`/`SIGINT`). On startup, an existing snapshot is loaded and validated (including `schemaVersion` and the audit hash chain) before the indexer poller starts; a corrupt or newer-version file aborts startup immediately with a clear error. Older snapshots without an `indexer` section still load. Bigint event amounts are stored as decimal strings and preserved exactly across restarts.
 
 **Limitations:**
 - **Not enabled on Vercel** (`api/index.ts` remains pure in-memory; serverless filesystems are ephemeral).

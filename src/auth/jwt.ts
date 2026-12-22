@@ -13,32 +13,49 @@
  */
 
 import { createHmac, timingSafeEqual, randomUUID } from 'crypto';
+import { config } from '../config';
 
-export const WALLET_TOKEN_TTL = 3600; // 1 hour
+/** Default access-token lifetime, retained for callers that need the default. */
+export const WALLET_TOKEN_TTL = 3600;
 
 export interface WalletTokenClaims {
   sub: string; // Stellar address (the authenticated caller)
   iat: number; // issued-at (epoch seconds)
-  exp: number; // expiry (epoch seconds, iat + WALLET_TOKEN_TTL)
+  exp: number; // expiry (epoch seconds, iat + configured access TTL)
   jti: string; // unique token id
+  sid?: string; // refresh-token family/session id
+}
+
+export interface IssueWalletTokenOptions {
+  ttlSeconds?: number;
+  familyId?: string;
 }
 
 /**
  * Issue an HS256 JWT for the given address.
  *
  * @param address - Stellar G-address to embed as `sub`.
- * @param secret   - AUTH_SECRET (>= 32 bytes in production).
- * @param nowFn    - Injectable clock; defaults to Date.now.
- * @returns        - `{ token, expiresAt }` where token is a compact JWT string.
+ * @param secret - AUTH_SECRET (>= 32 bytes in production).
+ * @param nowFn - Injectable clock; defaults to Date.now.
+ * @param options - Optional access TTL override and refresh-family id.
+ * @returns `{ token, expiresAt }` where token is a compact JWT string.
  */
 export function issueWalletToken(
   address: string,
   secret: string,
   nowFn: () => number = Date.now,
+  options: IssueWalletTokenOptions = {},
 ): { token: string; expiresAt: string } {
+  const ttlSeconds = options.ttlSeconds ?? config.walletTokenTtlSeconds;
   const iat = Math.floor(nowFn() / 1000);
-  const exp = iat + WALLET_TOKEN_TTL;
-  const claims: WalletTokenClaims = { sub: address, iat, exp, jti: randomUUID() };
+  const exp = iat + ttlSeconds;
+  const claims: WalletTokenClaims = {
+    sub: address,
+    iat,
+    exp,
+    jti: randomUUID(),
+    ...(options.familyId ? { sid: options.familyId } : {}),
+  };
 
   const header = { alg: 'HS256', typ: 'JWT' };
   const encHeader = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -53,30 +70,18 @@ export function issueWalletToken(
 }
 
 /**
- * Verify an HS256 JWT.
+ * Verify an HS256 JWT. Lifetime validation uses the current configured access TTL.
  *
- * Rejects:
- *  - tokens that don't have exactly 3 dot-separated parts,
- *  - any header `alg` other than `HS256` (including `none`),
- *  - headers with `typ` present and not equal to 'JWT',
- *  - a signature that doesn't match (constant-time compare),
- *  - expired tokens (exp < now),
- *  - tokens with a missing/empty `sub`,
- *  - tokens with missing, non-numeric, or non-finite `iat`,
- *  - tokens with `iat` more than 60s in the future,
- *  - tokens with missing/empty `jti`,
- *  - tokens with lifetime (exp - iat) exceeding WALLET_TOKEN_TTL.
- *
- * @param token  - The compact JWT string.
+ * @param token - The compact JWT string.
  * @param secret - AUTH_SECRET used to sign.
- * @param nowFn  - Injectable clock; defaults to Date.now.
- * @returns      - `{ ok: true, address, jti, exp }` or `{ ok: false }`.
+ * @param nowFn - Injectable clock; defaults to Date.now.
+ * @returns `{ ok: true, address, jti, exp, familyId? }` or `{ ok: false }`.
  */
 export function verifyWalletToken(
   token: string,
   secret: string,
   nowFn: () => number = Date.now,
-): { ok: true; address: string; jti: string; exp: number } | { ok: false } {
+): { ok: true; address: string; jti: string; exp: number; familyId?: string } | { ok: false } {
   const parts = token.split('.');
   if (parts.length !== 3) return { ok: false };
 
@@ -89,8 +94,8 @@ export function verifyWalletToken(
   } catch {
     return { ok: false };
   }
-  if (header.alg !== 'HS256') return { ok: false }; // rejects alg: none
-  if ('typ' in header && header.typ !== 'JWT') return { ok: false }; // reject non-JWT typ
+  if (header.alg !== 'HS256') return { ok: false };
+  if ('typ' in header && header.typ !== 'JWT') return { ok: false };
 
   // Constant-time signature verification.
   const signingInput = `${encHeader}.${encPayload}`;
@@ -114,22 +119,23 @@ export function verifyWalletToken(
     return { ok: false };
   }
   if (typeof claims.sub !== 'string' || !claims.sub) return { ok: false };
-  if (typeof claims.exp !== 'number') return { ok: false };
+  if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) return { ok: false };
 
   // Validate iat: must be numeric, finite, and not more than 60s in the future.
-  if (typeof claims.iat !== 'number' || !isFinite(claims.iat)) return { ok: false };
+  if (typeof claims.iat !== 'number' || !Number.isFinite(claims.iat)) return { ok: false };
   const nowSec = Math.floor(nowFn() / 1000);
-  const skewSec = 60;
-  if (claims.iat > nowSec + skewSec) return { ok: false };
+  if (claims.iat > nowSec + 60) return { ok: false };
 
-  // Validate jti: must be non-empty string.
   if (typeof claims.jti !== 'string' || !claims.jti) return { ok: false };
-
-  // Validate lifetime: exp - iat must not exceed WALLET_TOKEN_TTL.
-  if (claims.exp - claims.iat > WALLET_TOKEN_TTL) return { ok: false };
-
-  // Enforce expiry.
+  if (claims.sid !== undefined && (typeof claims.sid !== 'string' || !claims.sid)) return { ok: false };
+  if (claims.exp - claims.iat > config.walletTokenTtlSeconds) return { ok: false };
   if (claims.exp < nowSec) return { ok: false };
 
-  return { ok: true, address: claims.sub, jti: claims.jti, exp: claims.exp };
+  return {
+    ok: true,
+    address: claims.sub,
+    jti: claims.jti,
+    exp: claims.exp,
+    ...(claims.sid ? { familyId: claims.sid } : {}),
+  };
 }
