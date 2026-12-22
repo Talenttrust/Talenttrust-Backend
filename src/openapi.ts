@@ -707,20 +707,27 @@ const spec = {
         tags: ['Cron'],
         summary: 'Process due webhook retries',
         description:
-          'Periodic sweep (Vercel cron) that processes due webhook retry attempts. ' +
+          'Periodic sweep (Vercel cron) that processes due webhook retry attempts bounded by batch size and time budget. ' +
           'Also accepts POST. Requires `Authorization: Bearer <CRON_SECRET>`; returns 404 when `CRON_SECRET` is not configured.',
-        parameters: [{ name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } }],
+        parameters: [
+          { name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 100 } },
+          { name: 'timeBudgetMs', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 8000 } },
+        ],
         responses: {
           ...ok('Sweep result', {
             type: 'object',
-            required: ['processed', 'succeeded', 'failed', 'checkedAt'],
+            required: ['processed', 'succeeded', 'failed', 'remaining', 'timedOut', 'checkedAt'],
             properties: {
               processed: { type: 'integer' },
               succeeded: { type: 'integer' },
               failed: { type: 'integer' },
+              remaining: { type: 'integer' },
+              timedOut: { type: 'boolean' },
               checkedAt: { type: 'string', format: 'date-time' },
             },
           }),
+          400: errorResponse('Invalid query parameters'),
           401: errorResponse('Invalid or missing bearer secret (cron_unauthorized)'),
           404: errorResponse('Cron secret is not configured'),
         },
@@ -1056,6 +1063,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'CSV escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description:
           'Streams a RFC 4180 CSV file of all escrow contracts where the address is client or ' +
           'freelancer, filtered by creation date. Cells beginning with `=`, `+`, `-`, `@`, tab, ' +
@@ -1102,6 +1110,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
@@ -1109,6 +1119,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'JSON escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description: 'Same rows as the CSV endpoint, returned as JSON for programmatic use.',
         parameters: [
           { name: 'address', in: 'path', required: true, schema: { type: 'string' }, description: 'Stellar address' },
@@ -1141,6 +1152,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
@@ -2042,7 +2055,21 @@ const spec = {
               releasedAmountUnits: { type: 'string' },
             },
           },
-          details: { type: 'object' },
+          details: {
+            type: 'object',
+            description:
+              'Action-specific details. Only string, number and boolean values are exposed, plus ' +
+              '`changedFields` (an array of field names) for `edit` entries; other non-primitive ' +
+              'values (e.g. dispute reasons) are omitted.',
+            properties: {
+              changedFields: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Names of the contract fields changed by an `edit` entry (field names only, never values)',
+              },
+              revision: { type: 'integer', description: 'Contract revision produced by an `edit` entry' },
+            },
+          },
           prevHash: { type: 'string' },
           hash: { type: 'string' },
         },

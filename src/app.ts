@@ -84,6 +84,7 @@ import {
   PreconditionFailedError,
   PreconditionRequiredError,
   createRequireAdminRead,
+  createRequireStatementAccess,
   requireCronSecret,
   resolveCursorSecret,
   rootApiInfo,
@@ -97,7 +98,7 @@ declare global {
     }
   }
 }
-import { idempotency, IdempotencyStore, MemoryIdempotencyStore } from './idempotency';
+import { idempotency, IdempotencyStore, MemoryIdempotencyStore, principalOf } from './idempotency';
 
 const startedAt = Date.now();
 
@@ -334,15 +335,23 @@ export function createApp(
   // --- Rate limiting ---
   const rateLimiter = deps.rateLimiter ?? createRateLimiterFromEnv();
   const rateLimitedTotal = registry.counter('rate_limited_total', 'Total number of rate-limited requests', ['policy']);
+  const principalOpts = {
+    authSecret: auth.secret,
+    now: auth.now,
+    apiKeys,
+    apiKeyClock: deps.apiKeyClock,
+  };
+  const rateLimitKey = (req: Request): string => principalOf(req, principalOpts) ?? req.ip ?? 'unknown';
 
   /**
-   * Express middleware factory: checks the named policy for the client IP
-   * (and falls through transparently when allowed).
+   * Express middleware factory: checks the named policy for the caller
+   * (authenticated principal when present, otherwise client IP)
+   * and falls through transparently when allowed.
    * On breach: sets RFC-compliant headers and throws 429 rate_limited.
    */
   const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => void) =>
     (req: Request, res: Response, next: NextFunction) => {
-      const key = req.ip ?? 'unknown';
+      const key = rateLimitKey(req);
       const result = rateLimiter.check(policy, key);
       // Always attach standard headers on non-exempt responses
       if (Number.isFinite(result.limit)) {
@@ -360,7 +369,7 @@ export function createApp(
 
   /** Chain read rate limit: 429 chain_rate_limited (keeps existing error code/message). */
   const allowChainRead = (req: Request, res: Response) => {
-    const key = req.ip ?? 'unknown';
+    const key = rateLimitKey(req);
     const result = rateLimiter.check('chain', key);
     if (Number.isFinite(result.limit)) {
       res.setHeader('RateLimit-Limit', String(result.limit));
@@ -549,9 +558,7 @@ export function createApp(
   v1.use(
     idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(), {
       required: options.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
-      authSecret: auth.secret,
-      now: auth.now,
-      apiKeys,
+      ...principalOpts,
     }),
   );
 
@@ -728,7 +735,13 @@ export function createApp(
     }
     return { address, from: fromDate, to: toDate, role: roleRaw as 'client' | 'freelancer' | 'all', bom: req.query.bom === 'true' };
   };
-  v1.get('/parties/:address/statement.csv', (req, res, next) => {
+  const requireStatementAccess = createRequireStatementAccess({
+    authRequired: auth.required,
+    apiKeys,
+    requireAuth,
+    requireAdminRead,
+  });
+  v1.get('/parties/:address/statement.csv', requireStatementAccess, (req, res, next) => {
     try {
       const { address, from, to, role, bom } = parseStatementParams(req);
       const rows = store.getStatement(address, from, to, role);
@@ -767,6 +780,7 @@ export function createApp(
   });
   v1.get(
     '/parties/:address/statement.json',
+    requireStatementAccess,
     wrap((req) => {
       const { address, from, to, role } = parseStatementParams(req);
       return { address, from: from.toISOString(), to: to.toISOString(), role, data: store.getStatement(address, from, to, role) };
@@ -1189,7 +1203,24 @@ export function createApp(
 
   const deliverWebhooks = wrap(async (req) => {
     requireCronSecret(req);
-    const result = await webhooks.processDue();
+    let limit: number | undefined;
+    if (req.query.limit !== undefined) {
+      if (typeof req.query.limit !== 'string' || !/^[1-9]\d*$/.test(req.query.limit)) {
+        throw new HttpError(400, 'invalid_limit', 'limit must be a positive integer');
+      }
+      limit = Number(req.query.limit);
+    }
+    let timeBudgetMs: number | undefined;
+    if (req.query.timeBudgetMs !== undefined) {
+      if (typeof req.query.timeBudgetMs !== 'string' || !/^[1-9]\d*$/.test(req.query.timeBudgetMs)) {
+        throw new HttpError(400, 'invalid_time_budget', 'timeBudgetMs must be a positive integer');
+      }
+      timeBudgetMs = Number(req.query.timeBudgetMs);
+    }
+    const result = await webhooks.processDue({
+      ...(limit !== undefined ? { limit } : {}),
+      ...(timeBudgetMs !== undefined ? { timeBudgetMs } : {}),
+    });
     return { ...result, checkedAt: store.currentTime() };
   });
   app.get('/api/cron/deliver-webhooks', deliverWebhooks);
