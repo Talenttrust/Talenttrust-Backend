@@ -121,6 +121,15 @@ export interface EventStore {
     limit?: number;
     cursor?: string;
   }): { data: IndexedEvent[]; nextCursor?: string };
+  /**
+   * Return up to `limit` events for an escrow that sort after a position in the
+   * caller's order. `compareToPosition` must be monotonic over the escrow bucket.
+   */
+  getEscrowHistoryAfter?(
+    escrowId: string,
+    limit: number,
+    compareToPosition: (event: IndexedEvent) => number,
+  ): IndexedEvent[];
 }
 
 export interface RunOnceOptions {

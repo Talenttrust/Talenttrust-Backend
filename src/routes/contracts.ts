@@ -450,20 +450,35 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
           throw new HttpError(400, 'invalid_cursor', 'cursor does not match contract');
         }
 
-        const records = store.audit.getContractHistory(contractId).data.map(auditTimelineRecord);
+        // Read at most limit + 1 records from each source after the cursor, then
+        // merge them. A record past that bound in its own source cannot reach the
+        // first limit + 1 merged records, so no source needs a full scan.
+        const sourceLimit = limit + 1;
+        const compareToPosition = (record: TimelinePosition) => (after ? compareTimeline(record, after) : 1);
+        const records: TimelineRecord[] = store.audit
+          .getContractHistoryAfter(contractId, sourceLimit, (entry) => compareToPosition(auditTimelineRecord(entry)))
+          .map(auditTimelineRecord);
         if (contract.chain?.escrowId) {
-          let eventCursor: string | undefined;
-          while (true) {
-            const page = eventStore.query({ escrowId: contract.chain.escrowId, limit: 100, cursor: eventCursor });
-            records.push(...page.data.map(chainTimelineRecord));
-            if (page.data.length < 100) break;
-            eventCursor = page.data[page.data.length - 1].id;
+          const escrowId = contract.chain.escrowId;
+          if (typeof eventStore.getEscrowHistoryAfter === 'function') {
+            const chainEvents = eventStore.getEscrowHistoryAfter(escrowId, sourceLimit, (event) =>
+              compareToPosition(chainTimelineRecord(event)),
+            );
+            records.push(...chainEvents.map(chainTimelineRecord));
+          } else {
+            // Fallback for event stores without the bounded helper.
+            let eventCursor: string | undefined;
+            while (true) {
+              const page = eventStore.query({ escrowId, limit: 100, cursor: eventCursor });
+              records.push(...page.data.map(chainTimelineRecord));
+              if (page.data.length < 100) break;
+              eventCursor = page.data[page.data.length - 1].id;
+            }
           }
         }
 
         records.sort(compareTimeline);
-        const remaining = after ? records.filter((record) => compareTimeline(record, after) > 0) : records;
-        const pageRecords = remaining.slice(0, limit + 1);
+        const pageRecords = records.slice(0, sourceLimit);
         const hasMore = pageRecords.length > limit;
         const data = (hasMore ? pageRecords.slice(0, limit) : pageRecords).map(({ source, type, at, payload }) => ({
           source,

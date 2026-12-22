@@ -238,6 +238,31 @@ export class InMemoryEventStore implements EventStore {
     };
   }
 
+  /**
+   * Return up to `limit` events for an escrow after a position, using binary
+   * search over the escrow bucket (O(log n + limit), not the whole history).
+   */
+  getEscrowHistoryAfter(
+    escrowId: string,
+    limit: number,
+    compareToPosition: (event: IndexedEvent) => number,
+  ): IndexedEvent[] {
+    const bucket = this.byEscrowId.get(escrowId);
+    if (!bucket || limit <= 0) return [];
+
+    let lo = 0;
+    let hi = bucket.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareToPosition(bucket[mid]) > 0) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return bucket.slice(lo, lo + limit);
+  }
+
   getEventsStored(): number {
     return this.events.length;
   }
