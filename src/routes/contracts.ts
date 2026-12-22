@@ -91,7 +91,7 @@ const auditDetailFields: Record<AuditAction, readonly string[]> = {
   resolve: ['freelancerBps', 'toFreelancer', 'toClient', 'toFreelancerUnits', 'toClientUnits'],
   cancel: [],
   rate: ['rating'],
-  edit: ['revision'],
+  edit: ['revision', 'changedFields'],
   extend_deadline: ['newDeadline'],
   withdraw: [],
 };
@@ -102,6 +102,8 @@ function safeFields(source: Record<string, unknown>, fields: readonly string[]):
     const value = source[field];
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       safe[field] = value;
+    } else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+      safe[field] = [...value];
     }
   }
   return safe;

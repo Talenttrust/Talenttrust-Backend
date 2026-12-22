@@ -659,6 +659,60 @@ describe('unfunded contract edits and withdrawal', () => {
     expect(revisions.body[49].revision).toBe(52);
   });
 
+  it('exposes changedFields for edit entries in the contract timeline', async () => {
+    const created = await createContract().expect(201);
+    const contractPath = `/api/v1/contracts/${created.body.id}`;
+    await request(app)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Timeline terms' })
+      .expect(200);
+
+    const timeline = await request(app).get(`${contractPath}/timeline`).expect(200);
+    const editEntry = timeline.body.data.find((item: any) => item.source === 'api' && item.type === 'edit');
+    expect(editEntry).toBeDefined();
+    expect(editEntry.details.changedFields).toEqual(['title']);
+    expect(editEntry.details.revision).toBe(2);
+  });
+
+  it('filters non-string array values and private dispute reasons from timeline details', async () => {
+    const store = new EscrowStore();
+    const timelineApp = createApp(store);
+    const created = store.create({
+      title: 'Filtered details',
+      client: 'GFILTERCLIENT',
+      freelancer: 'GFILTERFREELANCER',
+      milestones: [{ title: 'Work', amount: 100 }],
+    });
+    const before = { status: 'Created', fundedAmount: 0, releasedAmount: 0, fundedAmountUnits: '0', releasedAmountUnits: '0' };
+    store.audit.append({
+      contractId: created.id,
+      action: 'edit',
+      before,
+      after: before,
+      details: {
+        changedFields: ['title', 42, null, { nested: 'value' }, 'milestones'],
+        revision: 2,
+        mixed: ['ok', 7, false],
+      },
+      at: '2024-02-01T00:00:00.000Z',
+    });
+    store.audit.append({
+      contractId: created.id,
+      action: 'dispute',
+      before,
+      after: { ...before, status: 'Disputed' },
+      details: { raisedBy: created.client, reason: 'private dispute reason' },
+      at: '2024-02-02T00:00:00.000Z',
+    });
+
+    const timeline = await request(timelineApp).get(`/api/v1/contracts/${created.id}/timeline`).expect(200);
+    const editEntry = timeline.body.data.find((item: any) => item.type === 'edit');
+    expect(editEntry.details.changedFields).toEqual(['title', 'milestones']);
+    expect(editEntry.details.revision).toBe(2);
+    expect(editEntry.details.mixed).toBeUndefined();
+    expect(JSON.stringify(timeline.body.data)).not.toContain('private dispute reason');
+  });
+
   it('skips version/revision bump, event emission, and audit entry on no-op PATCH', async () => {
     const store = new EscrowStore();
     const localApp = createApp(store);
