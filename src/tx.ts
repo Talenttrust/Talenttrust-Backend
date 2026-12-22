@@ -33,10 +33,17 @@ const MUTATING_SET = new Set<string>(ESCROW_MUTATING_FUNCTIONS);
 
 export const ESCROW_ERRORS: Record<number, string> = escrowErrors;
 
+export const RELAYED_TX_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'] as const;
+export type RelayedTxStatus = (typeof RELAYED_TX_STATUSES)[number];
+
 export interface RelayedTxEntry {
   hash: string;
   function: string;
   submittedAt: string;
+  status: RelayedTxStatus;
+  ledger: number | null;
+  finalizedAt: string | null;
+  contractError?: ContractErrorInfo;
 }
 
 export class BoundedLru<K, V> {
@@ -412,10 +419,6 @@ export interface TxStatusResponse {
   contractError?: ContractErrorInfo;
 }
 
-const DEFAULT_WAIT_TIMEOUT_MS = 20_000;
-const DEFAULT_POLL_INTERVAL_MS = 1_000;
-const DEFAULT_MAX_CONCURRENT_WAITS = 25;
-
 export interface TxRelayOptions {
   rpcClient?: RpcClient;
   cacheMax?: number;
@@ -425,6 +428,15 @@ export interface TxRelayOptions {
   pollIntervalMs?: number;
   maxConcurrentWaits?: number;
   retryAfterSeconds?: number;
+}
+
+/** Resolve a relay limit from an explicit option, else the environment-backed default. */
+function positiveIntOr(name: string, provided: number | undefined, fallback: number): number {
+  const value = provided ?? fallback;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`Invalid TxRelay ${name}: ${value}. Must be a positive integer.`);
+  }
+  return value;
 }
 
 export function isConnectionOrTimeoutError(err: unknown): boolean {
@@ -454,9 +466,12 @@ export class TxRelay {
   private rpcClient?: RpcClient;
   private readonly networkPassphrase?: string;
   private readonly contractId?: string;
-  private readonly waitTimeoutMs: number;
-  private readonly pollIntervalMs: number;
-  private readonly maxConcurrentWaits: number;
+  /** Milliseconds a `?wait=true` request may keep polling for. */
+  public readonly waitTimeoutMs: number;
+  /** Milliseconds between RPC status polls while waiting. */
+  public readonly pollIntervalMs: number;
+  /** Concurrent long-poll requests served before further waits get 503. */
+  public readonly maxConcurrentWaits: number;
   public readonly retryAfterSeconds: number;
   private activeWaits = 0;
 
@@ -465,10 +480,29 @@ export class TxRelay {
     this.rpcClient = opts.rpcClient;
     this.networkPassphrase = opts.networkPassphrase;
     this.contractId = opts.contractId;
-    this.waitTimeoutMs = opts.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-    this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-    this.maxConcurrentWaits = opts.maxConcurrentWaits ?? DEFAULT_MAX_CONCURRENT_WAITS;
-    this.retryAfterSeconds = opts.retryAfterSeconds ?? 5;
+
+    const waitTimeoutMs = positiveIntOr('waitTimeoutMs', opts.waitTimeoutMs, config.txWaitTimeoutMs);
+    const pollIntervalMs = positiveIntOr('pollIntervalMs', opts.pollIntervalMs, config.txPollIntervalMs);
+    const maxConcurrentWaits = positiveIntOr(
+      'maxConcurrentWaits',
+      opts.maxConcurrentWaits,
+      config.txMaxConcurrentWaits,
+    );
+    const retryAfterSeconds = positiveIntOr(
+      'retryAfterSeconds',
+      opts.retryAfterSeconds,
+      config.txRetryAfterSeconds,
+    );
+    if (pollIntervalMs > waitTimeoutMs) {
+      throw new Error(
+        `Invalid TxRelay poll interval ${pollIntervalMs}ms: it must not exceed the wait timeout ${waitTimeoutMs}ms`,
+      );
+    }
+
+    this.waitTimeoutMs = waitTimeoutMs;
+    this.pollIntervalMs = pollIntervalMs;
+    this.maxConcurrentWaits = maxConcurrentWaits;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   private getRpc(): RpcClient {
@@ -518,6 +552,10 @@ export class TxRelay {
         hash,
         function: validated.functionName,
         submittedAt: existing?.submittedAt ?? new Date().toISOString(),
+        status: existing?.status ?? 'PENDING',
+        ledger: existing?.ledger ?? null,
+        finalizedAt: existing?.finalizedAt ?? null,
+        ...(existing?.contractError ? { contractError: existing.contractError } : {}),
       });
     };
 
@@ -672,6 +710,21 @@ export class TxRelay {
       }
     }
 
+    if (cached && (status === 'SUCCESS' || status === 'FAILED')) {
+      const updated: RelayedTxEntry = {
+        hash: cached.hash,
+        function: cached.function,
+        submittedAt: cached.submittedAt,
+        status,
+        ledger,
+        finalizedAt: cached.finalizedAt ?? new Date().toISOString(),
+      };
+      if (status === 'FAILED' && response.contractError) {
+        updated.contractError = response.contractError;
+      }
+      this.cache.set(normalizedHash, updated);
+    }
+
     return response;
   }
 
@@ -730,7 +783,7 @@ export class TxRelay {
     }
   }
 
-  listRecent(limitRaw?: unknown): RelayedTxEntry[] {
+  listRecent(limitRaw?: unknown, statusRaw?: unknown): RelayedTxEntry[] {
     let limit = 20;
     if (limitRaw !== undefined && limitRaw !== '') {
       const n = Number(limitRaw);
@@ -743,6 +796,24 @@ export class TxRelay {
       }
       limit = n;
     }
-    return this.cache.valuesMostRecentFirst(limit);
+
+    let statusFilter: RelayedTxStatus | undefined;
+    if (statusRaw !== undefined && statusRaw !== '') {
+      if (
+        typeof statusRaw !== 'string' ||
+        !RELAYED_TX_STATUSES.includes(statusRaw as RelayedTxStatus)
+      ) {
+        throw new HttpError(
+          400,
+          'invalid_status',
+          `status must be one of: ${RELAYED_TX_STATUSES.join(', ')}`,
+        );
+      }
+      statusFilter = statusRaw as RelayedTxStatus;
+    }
+
+    const all = this.cache.valuesMostRecentFirst();
+    const filtered = statusFilter ? all.filter((entry) => entry.status === statusFilter) : all;
+    return filtered.slice(0, limit);
   }
 }

@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
-import { EscrowStore } from '../src/store';
-import { Histogram } from '../src/metrics';
+import { EscrowStore, LIST_STATUSES } from '../src/store';
+import { Gauge, Histogram } from '../src/metrics';
 import { InMemoryEventStore } from '../src/indexer/store';
 import { EventIndexer } from '../src/indexer/indexer';
 
@@ -29,28 +29,28 @@ describe('Prometheus metrics', () => {
 
   it('returns 404 when METRICS_TOKEN is unset', async () => {
     delete process.env.METRICS_TOKEN;
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics');
     expect(res.status).toBe(404);
   });
 
   it('returns 401 without a token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics');
     expect(res.status).toBe(401);
   });
 
   it('returns 401 with a wrong token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer wrong-token');
     expect(res.status).toBe(401);
   });
 
   it('returns 200 with valid exposition format', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
     expect(res.headers['content-type'] || '').toContain('text/plain');
@@ -70,7 +70,7 @@ describe('Prometheus metrics', () => {
 
   it('counts requests by route pattern, not raw path', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     for (let i = 0; i < 3; i++) {
       await request(app).get('/api/v1/contracts/999').expect(404);
     }
@@ -89,10 +89,10 @@ describe('Prometheus metrics', () => {
 
   it('increments escrow_mutations_total for over_funded deposit', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] })
       .expect(201);
     const id = created.body.id;
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 }).expect(200);
@@ -106,10 +106,10 @@ describe('Prometheus metrics', () => {
 
   it('does not share counters between two createApp() instances', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app1 = createApp(new EscrowStore().seed());
+    const app1 = createApp({ store: new EscrowStore().seed() });
     await request(app1).get('/api/v1/contracts/1').expect(200);
 
-    const app2 = createApp(new EscrowStore());
+    const app2 = createApp({ store: new EscrowStore() });
     const res2 = await request(app2).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res2.status).toBe(200);
     expect(res2.text).not.toContain(':id');
@@ -122,24 +122,24 @@ describe('Prometheus metrics', () => {
   it('labels escrow_value_escrowed and escrow_value_released by token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
     const store = new EscrowStore();
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const c1 = store.create({
-      client: 'GA_CLIENT',
-      freelancer: 'GB_FREELANCER',
-      token: 'USDC',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKYPUR',
+      token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ',
       milestones: [{ title: 'M1', amount: '1000' }],
     });
-    store.deposit(c1.id, '1000', 'GA_CLIENT');
+    store.deposit(c1.id, '1000', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
 
     const c2 = store.create({
-      client: 'GA_CLIENT',
-      freelancer: 'GB_FREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKYPUR',
       token: 'XLM',
       milestones: [{ title: 'M1', amount: '500' }],
     });
-    store.deposit(c2.id, '500', 'GA_CLIENT');
-    store.release(c2.id, 0, 'GA_CLIENT');
+    store.deposit(c2.id, '500', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
+    store.release(c2.id, 0, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB');
 
     const stats = store.stats();
     expect(stats.byToken.USDC).toBeDefined();
@@ -155,18 +155,80 @@ describe('Prometheus metrics', () => {
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
 
-    const usdcEscrowed = metricValue(res.text, 'escrow_value_escrowed', { token: 'USDC' });
+    const usdcEscrowed = metricValue(res.text, 'escrow_value_escrowed', { token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ' });
     expect(usdcEscrowed).toBe(1000);
 
     const xlmReleased = metricValue(res.text, 'escrow_value_released', { token: 'XLM' });
     expect(xlmReleased).toBe(500);
   });
 
+  it('exports every LIST_STATUSES gauge and clears stale statuses after funding', async () => {
+    process.env.METRICS_TOKEN = 'test-token';
+    const app = createApp(new EscrowStore());
+
+    const created = await request(app)
+      .post('/api/v1/contracts')
+      .send({
+        client: 'GA_CLIENT',
+        freelancer: 'GB_FREELANCER',
+        token: 'USDC',
+        milestones: [{ title: 'M1', amount: 100 }],
+      })
+      .expect(201);
+
+    const before = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
+    expect(before.status).toBe(200);
+    for (const status of LIST_STATUSES) {
+      expect(metricValue(before.text, 'escrow_contracts', { status })).toBe(status === 'Created' ? 1 : 0);
+    }
+
+    await request(app)
+      .post(`/api/v1/contracts/${created.body.id}/deposit`)
+      .send({ amount: 100 })
+      .expect(200);
+
+    const after = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
+    expect(after.status).toBe(200);
+    for (const status of LIST_STATUSES) {
+      expect(metricValue(after.text, 'escrow_contracts', { status })).toBe(status === 'Funded' ? 1 : 0);
+    }
+    expect(metricValue(after.text, 'escrow_value_escrowed', { token: 'USDC' })).toBe(100);
+  });
+
+  it('drops tokens with no remaining contracts from escrowed and released gauges', async () => {
+    process.env.METRICS_TOKEN = 'test-token';
+    const app = createApp(new EscrowStore());
+
+    const create = (client: string, token: string) =>
+      request(app)
+        .post('/api/v1/contracts')
+        .send({ client, freelancer: 'GB_FREELANCER', token, milestones: [{ title: 'M1', amount: 50 }] })
+        .expect(201);
+
+    const xlm = await create('GA_CLIENT', 'XLM');
+    await create('GA_CLIENT', 'USDC');
+
+    const initial = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
+    expect(metricValue(initial.text, 'escrow_value_escrowed', { token: 'XLM' })).toBe(0);
+    expect(metricValue(initial.text, 'escrow_value_released', { token: 'XLM' })).toBe(0);
+    expect(metricValue(initial.text, 'escrow_value_escrowed', { token: 'USDC' })).toBe(0);
+
+    await request(app)
+      .delete(`/api/v1/contracts/${xlm.body.id}`)
+      .send({ client: 'GA_CLIENT' })
+      .expect(204);
+
+    const afterWithdraw = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
+    expect(metricLine(afterWithdraw.text, 'escrow_value_escrowed', { token: 'XLM' })).toBeUndefined();
+    expect(metricLine(afterWithdraw.text, 'escrow_value_released', { token: 'XLM' })).toBeUndefined();
+    expect(metricValue(afterWithdraw.text, 'escrow_value_escrowed', { token: 'USDC' })).toBe(0);
+  });
+
   it('populates indexer metrics from eventIndexer.getState()', async () => {
     process.env.METRICS_TOKEN = 'test-token';
     const eventStore = new InMemoryEventStore();
     const eventIndexer = new EventIndexer(eventStore);
-    const app = createApp(new EscrowStore(), eventStore, eventIndexer);
+    const app = createApp({ store: new EscrowStore(), eventStore, eventIndexer });
 
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
@@ -183,7 +245,7 @@ describe('Prometheus metrics', () => {
 
   it('populates process_start_time_seconds and process_resident_memory_bytes', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
     expect(res.text).toContain('# TYPE process_start_time_seconds gauge');
@@ -194,6 +256,24 @@ describe('Prometheus metrics', () => {
 
     const residentMemoryValue = metricValue(res.text, 'process_resident_memory_bytes', {});
     expect(residentMemoryValue).toBeGreaterThan(0);
+  });
+});
+
+describe('Gauge', () => {
+  it('resets all label sets and individual label sets', () => {
+    const gauge = new Gauge('test_gauge', 'Help', ['token']);
+    gauge.set({ token: 'USDC' }, 10);
+    gauge.set({ token: 'XLM' }, 5);
+
+    gauge.reset({ token: 'USDC' });
+    expect(gauge.exposition()).toEqual([{ name: 'test_gauge', labels: { token: 'XLM' }, value: 5 }]);
+
+    gauge.reset();
+    expect(gauge.all()).toEqual([]);
+    expect(gauge.exposition()).toEqual([]);
+
+    gauge.set({ token: 'USDC' }, 3);
+    expect(gauge.exposition()).toEqual([{ name: 'test_gauge', labels: { token: 'USDC' }, value: 3 }]);
   });
 });
 
