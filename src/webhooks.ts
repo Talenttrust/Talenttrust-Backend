@@ -53,11 +53,12 @@ export interface WebhookDelivery {
   updatedAt: string;
 }
 
+/**
+ * Internal delivery state. It holds no URL or secret: every attempt, including a
+ * queued retry, reads them from the live subscription, so a retry after a URL
+ * change or a secret rotation goes to the current endpoint with the current secret.
+ */
 interface WebhookDeliveryRecord extends WebhookDelivery {
-  url: string;
-  secret: string;
-  previousSecret?: string;
-  previousExpiresAt?: string;
   event: EscrowEvent;
 }
 
@@ -304,9 +305,9 @@ const eventMatches = (subscription: WebhookSubscription, event: EscrowEvent) => 
   return true;
 };
 
-/** Drop delivery fields that must not leave the process (secrets and the stored event). */
+/** Drop delivery fields that must not leave the process (the stored event). */
 const publicDelivery = (delivery: WebhookDeliveryRecord): WebhookDelivery => {
-  const { url: _url, secret: _secret, previousSecret: _previousSecret, previousExpiresAt: _previousExpiresAt, event: _event, ...safe } = delivery;
+  const { event: _event, ...safe } = delivery;
   return safe;
 };
 
@@ -501,10 +502,6 @@ export class WebhookManager {
       attempts: 0,
       nextAttemptAt: null,
       ...(redeliveryOf ? { redeliveryOf } : {}),
-      url: subscription.url,
-      secret: subscription.secret,
-      previousSecret: subscription.previousSecret,
-      previousExpiresAt: subscription.previousExpiresAt,
       event: JSON.parse(body) as EscrowEvent,
       createdAt: now,
       updatedAt: now,
@@ -606,14 +603,26 @@ export class WebhookManager {
       record.updatedAt = new Date(this.now()).toISOString();
       let retryAfterMs: number | undefined;
 
+      // Sign and address the retry from the live subscription, not from a copy taken
+      // when the delivery was queued: the receiver may have rotated its secret or moved.
+      const subscription = this.subscriptions.get(record.subscriptionId);
+      if (!subscription) {
+        record.status = 'failed';
+        record.nextAttemptAt = null;
+        record.lastError = 'subscription deleted';
+        failed += 1;
+        continue;
+      }
+
       try {
-        const url = await validateWebhookUrl(record.url, undefined, this.resolver);
-        const body = JSON.stringify(record.event);
+        const url = await validateWebhookUrl(subscription.url, undefined, this.resolver);
+        // Re-send the exact bytes of the first attempt so the payload stays stable.
+        const body = this.payloads.get(record.id) ?? JSON.stringify(record.event);
         const timestamp = this.now();
         const signatureHeader = buildSignatureHeader(
-          record.secret,
-          record.previousSecret,
-          record.previousExpiresAt,
+          subscription.secret,
+          subscription.previousSecret,
+          subscription.previousExpiresAt,
           timestamp,
           body,
           this.now(),

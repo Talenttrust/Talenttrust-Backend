@@ -898,3 +898,104 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
   });
 });
 
+
+describe('retries use the subscription\'s current secret and URL (Issue #1814)', () => {
+  const failOnceThenSucceed = () => {
+    const calls: Array<{ url: string; body: string; headers: Record<string, string> }> = [];
+    const client = jest.fn(async (url: URL, body: string, headers: Record<string, string>) => {
+      calls.push({ url: url.toString(), body, headers });
+      return { statusCode: calls.length === 1 ? 500 : 200 };
+    });
+    return { calls, client };
+  };
+
+  const queueFirstAttempt = async (client: jest.Mock) => {
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, queueRetriesOnly: true, random: () => 0.5 });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', { contractId: 1 });
+    await waitFor(() => client.mock.calls.length === 1);
+    const [pending] = manager.history(created.subscription.id);
+    expect(pending.status).toBe('pending');
+    const dueAt = new Date(pending.nextAttemptAt!).getTime() + 1;
+    return { manager, created, dueAt };
+  };
+
+  it('signs a retry after a grace-0 rotation with the new secret only', async () => {
+    const { calls, client } = failOnceThenSucceed();
+    const { manager, created, dueAt } = await queueFirstAttempt(client);
+    const originalSecret = created.secret;
+
+    const { secret: newSecret } = manager.rotateSecret(created.subscription.id, 0);
+    const result = await manager.processDue(dueAt);
+
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    const retry = calls[1];
+    expect(retry.headers['X-Signature'].split(',')).toHaveLength(1);
+    expect(verifyWebhookSignature(newSecret, retry.headers, retry.body)).toBe(true);
+    expect(verifyWebhookSignature(originalSecret, retry.headers, retry.body)).toBe(false);
+  });
+
+  it('carries both signatures on a retry during the grace period', async () => {
+    const { calls, client } = failOnceThenSucceed();
+    const { manager, created, dueAt } = await queueFirstAttempt(client);
+    const originalSecret = created.secret;
+
+    const { secret: newSecret } = manager.rotateSecret(created.subscription.id, 3600);
+    await manager.processDue(dueAt);
+
+    const retry = calls[1];
+    expect(retry.headers['X-Signature'].split(',')).toHaveLength(2);
+    expect(verifyWebhookSignature(newSecret, retry.headers, retry.body)).toBe(true);
+    expect(verifyWebhookSignature(originalSecret, retry.headers, retry.body)).toBe(true);
+  });
+
+  it('sends a retry after a URL update to the new URL', async () => {
+    const { calls, client } = failOnceThenSucceed();
+    const { manager, created, dueAt } = await queueFirstAttempt(client);
+
+    await manager.update(created.subscription.id, { url: 'http://localhost:23456/moved' });
+    await manager.processDue(dueAt);
+
+    expect(calls[0].url).toBe('http://localhost:12345/hook');
+    expect(calls[1].url).toBe('http://localhost:23456/moved');
+  });
+
+  it('keeps the payload and X-Event-ID stable across retries', async () => {
+    const { calls, client } = failOnceThenSucceed();
+    const { manager, created, dueAt } = await queueFirstAttempt(client);
+
+    manager.rotateSecret(created.subscription.id, 0);
+    await manager.processDue(dueAt);
+
+    expect(calls[1].body).toBe(calls[0].body);
+    expect(calls[1].headers['X-Event-ID']).toBe(calls[0].headers['X-Event-ID']);
+    expect(calls[1].headers['X-Delivery-ID']).toBe(calls[0].headers['X-Delivery-ID']);
+  });
+
+  it('fails a queued retry whose subscription was deleted without sending it', async () => {
+    const { calls, client } = failOnceThenSucceed();
+    const { manager, created, dueAt } = await queueFirstAttempt(client);
+
+    manager.remove(created.subscription.id);
+    const result = await manager.processDue(dueAt);
+
+    expect(result).toEqual({ processed: 1, succeeded: 0, failed: 1 });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('keeps no URL or secret copies on delivery records', async () => {
+    const { client } = failOnceThenSucceed();
+    const { manager, created } = await queueFirstAttempt(client);
+
+    const records = [...((manager as unknown as { deliveries: Map<string, object> }).deliveries.values())];
+    expect(records).toHaveLength(1);
+    for (const record of records) {
+      expect(record).not.toHaveProperty('secret');
+      expect(record).not.toHaveProperty('previousSecret');
+      expect(record).not.toHaveProperty('previousExpiresAt');
+      expect(record).not.toHaveProperty('url');
+      expect(JSON.stringify(record)).not.toContain(created.secret);
+    }
+  });
+});
