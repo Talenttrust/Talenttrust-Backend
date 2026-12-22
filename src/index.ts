@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { config } from './config';
 import { startServer, parsePort, resolveTimeouts, resolveShutdownGraceMs } from './server';
 import { EscrowStore } from './store';
+import { WebhookManager } from './webhooks';
 import {
   loadSnapshotFile,
   parseSnapshotIntervalMs,
@@ -17,19 +18,24 @@ const shutdownGraceMs = resolveShutdownGraceMs(process.env);
 
 if (require.main === module) {
   const store = new EscrowStore();
+  const webhooks = new WebhookManager(store.events);
   const snapshotPath = process.env.STORE_SNAPSHOT_PATH?.trim();
   let snapshotController: SnapshotController | undefined;
 
   if (snapshotPath) {
     const intervalMs = parseSnapshotIntervalMs(process.env.STORE_SNAPSHOT_INTERVAL_MS);
-    const loaded = loadSnapshotFile(snapshotPath, store);
+    const loaded = loadSnapshotFile(snapshotPath, store, webhooks);
     if (!loaded) {
       store.seed();
     }
-    snapshotController = startSnapshotPersistence(store, {
-      filePath: snapshotPath,
-      intervalMs,
-    });
+    snapshotController = startSnapshotPersistence(
+      store,
+      {
+        filePath: snapshotPath,
+        intervalMs,
+      },
+      webhooks,
+    );
   } else {
     store.seed();
   }
@@ -40,6 +46,7 @@ if (require.main === module) {
   startServer({ app: createApp({ eventStore, eventIndexer: indexer }), port, timeouts, shutdownGraceMs });
   startServer({
     app: createApp({ store, eventStore, eventIndexer: indexer }),
+    app: createApp({ store, webhooks }, eventStore, indexer),
     port,
     onShutdown: snapshotController ? () => snapshotController.stop() : undefined,
   });

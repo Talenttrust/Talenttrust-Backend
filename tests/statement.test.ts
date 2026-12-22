@@ -15,9 +15,12 @@
  */
 
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { csvCell } from '../src/csv';
+import { issueWalletToken } from '../src/auth/jwt';
+import { parseApiKeysConfig, sha256Hex } from '../src/auth/apiKeysConfig';
 
 // ── Minimal RFC 4180 CSV parser (no extra dependencies) ──────────────────────
 function parseCsv(text: string): string[][] {
@@ -79,9 +82,9 @@ const RECENT_FROM = new Date(Date.now() - 2 * 365 * DAY_MS).toISOString().slice(
 const RECENT_TO = new Date(Date.now() + DAY_MS).toISOString().slice(0, 10);
 
 // ── Addresses used across tests ───────────────────────────────────────────────
-const CLIENT     = 'GCLIENTTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const FREELANCER = 'GFREELANCERTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-const OTHER_CLIENT = 'GCLIENTOTHERBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+const CLIENT     = Keypair.random().publicKey();
+const FREELANCER = Keypair.random().publicKey();
+const OTHER_CLIENT = Keypair.random().publicKey();
 
 // ── Store factory ─────────────────────────────────────────────────────────────
 function buildStore() {
@@ -322,6 +325,16 @@ describe('Statement CSV – error cases', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_role');
   });
+
+  it('returns 400 invalid_address for a malformed address', async () => {
+    const { store } = buildStore();
+    for (const bad of ['not-a-stellar-address', 'GSHORT', 'foo']) {
+      const res = await request(createApp({ store }))
+        .get(`/api/v1/parties/${bad}/statement.csv`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_address');
+    }
+  });
 });
 
 // =============================================================================
@@ -514,6 +527,35 @@ describe('Statement JSON endpoint', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_range');
   });
+
+  it('returns 400 invalid_address for a malformed address', async () => {
+    const { store } = buildStore();
+    const res = await request(createApp({ store }))
+      .get('/api/v1/parties/not-a-stellar-address/statement.json');
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_address');
+  });
+
+  it('defaults the statement range end to the store clock time', async () => {
+    let now = Date.parse('2026-06-15T11:00:00.000Z');
+    const store = new EscrowStore(() => new Date(now));
+    store.create({
+      title: 'Clocked contract',
+      client: CLIENT,
+      freelancer: FREELANCER,
+      milestones: [{ title: 'Work', amount: 100 }],
+    });
+    const fixedClock = '2026-06-15T12:00:00.000Z';
+    now = Date.parse(fixedClock);
+
+    const res = await request(createApp({ store }))
+      .get(`/api/v1/parties/${CLIENT}/statement.json`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.to).toBe(fixedClock);
+    expect(res.body.from).toBe(new Date(Date.parse(fixedClock) - 365 * DAY_MS).toISOString());
+    expect(res.body.data).toHaveLength(1);
+  });
 });
 
 // =============================================================================
@@ -550,4 +592,112 @@ describe('OpenAPI spec', () => {
     const tagNames = (res.body.tags as Array<{ name: string }>).map((t) => t.name);
     expect(tagNames).toContain('Parties');
   });
+
+  it('spec documents bearerAuth and apiKey security on both statement endpoints', async () => {
+    const res = await request(createApp(new EscrowStore()))
+      .get('/openapi.json');
+
+    const expectedSecurity = [{ bearerAuth: [] }, { apiKey: [] }];
+    expect(res.body.paths['/api/v1/parties/{address}/statement.csv'].get.security).toEqual(expectedSecurity);
+    expect(res.body.paths['/api/v1/parties/{address}/statement.json'].get.security).toEqual(expectedSecurity);
+  });
+});
+
+// =============================================================================
+// Auth enforcement & Cache-Control
+// =============================================================================
+describe('Statement auth enforcement and Cache-Control', () => {
+  const AUTH_SECRET = 'test-statement-auth-secret-32-bytes!!';
+  const ADMIN_READ_KEY = 'sk-admin-read-key';
+  const OTHER_SCOPE_KEY = 'sk-other-scope-key';
+  const apiKeys = parseApiKeysConfig(
+    JSON.stringify([
+      { id: 'admin-reader', hash: `sha256:${sha256Hex(ADMIN_READ_KEY)}`, scopes: ['admin:read'] },
+      { id: 'resolver-only', hash: `sha256:${sha256Hex(OTHER_SCOPE_KEY)}`, scopes: ['disputes:resolve'] },
+    ]),
+  );
+
+  for (const ext of ['csv', 'json'] as const) {
+    describe(`GET /api/v1/parties/:address/statement.${ext}`, () => {
+      it('allows the owner wallet token with 200 and sets Cache-Control: private, no-store', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store, authSecret: AUTH_SECRET, apiKeys });
+        const { token } = issueWalletToken(CLIENT, AUTH_SECRET);
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO })
+          .set('Authorization', `Bearer ${token}`);
+
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('private, no-store');
+      });
+
+      it('rejects another wallet token with 403 forbidden', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store, authSecret: AUTH_SECRET, apiKeys });
+        const { token } = issueWalletToken(FREELANCER, AUTH_SECRET);
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO })
+          .set('Authorization', `Bearer ${token}`);
+
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('forbidden');
+        expect(res.headers['cache-control']).toBe('private, no-store');
+      });
+
+      it('rejects unauthenticated requests with 401 when auth is enforced', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store, authSecret: AUTH_SECRET, apiKeys });
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO });
+
+        expect(res.status).toBe(401);
+        expect(res.body.error).toBe('unauthorized');
+        expect(res.headers['cache-control']).toBe('private, no-store');
+      });
+
+      it('allows a scoped API key with admin:read', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store, authSecret: AUTH_SECRET, apiKeys });
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO })
+          .set('X-API-Key', ADMIN_READ_KEY);
+
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('private, no-store');
+      });
+
+      it('rejects a scoped API key without admin:read with 403 insufficient_scope', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store, authSecret: AUTH_SECRET, apiKeys });
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO })
+          .set('X-API-Key', OTHER_SCOPE_KEY);
+
+        expect(res.status).toBe(403);
+        expect(res.body.error).toBe('insufficient_scope');
+      });
+
+      it('keeps legacy mode unauthenticated without AUTH_SECRET and sets Cache-Control: private, no-store', async () => {
+        const { store } = buildStore();
+        const app = createApp({ store });
+
+        const res = await request(app)
+          .get(`/api/v1/parties/${CLIENT}/statement.${ext}`)
+          .query({ from: RECENT_FROM, to: RECENT_TO });
+
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('private, no-store');
+      });
+    });
+  }
 });

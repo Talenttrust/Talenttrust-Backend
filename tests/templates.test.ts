@@ -333,4 +333,99 @@ describe('Milestone Templates', () => {
     expect(res.body.mode).toBe('percent');
     expect(res.body.milestones[0].percentBps).toBe(5000);
   });
+
+  describe('pagination and per-owner cap', () => {
+    it('paginates GET /api/v1/templates with limit and cursor and returns every template exactly once', async () => {
+      const app = createApp(new EscrowStore());
+      const createdIds: number[] = [];
+      for (let i = 1; i <= 5; i++) {
+        const res = await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GPAGE', name: `Template ${i}`, mode: 'fixed', milestones: [{ amount: i * 100 }] })
+          .expect(201);
+        createdIds.push(res.body.id);
+      }
+      // Noise from another owner should not appear
+      await request(app)
+        .post('/api/v1/templates')
+        .send({ owner: 'GOTHER', name: 'Other', mode: 'fixed', milestones: [{ amount: 50 }] })
+        .expect(201);
+
+      const page1 = await request(app)
+        .get('/api/v1/templates?owner=GPAGE&limit=2')
+        .expect(200);
+      expect(page1.body.data).toHaveLength(2);
+      expect(page1.body.page.limit).toBe(2);
+      expect(page1.body.page.hasMore).toBe(true);
+      expect(typeof page1.body.page.nextCursor).toBe('string');
+
+      const seen: number[] = page1.body.data.map((t: { id: number }) => t.id);
+      let cursor: string | null = page1.body.page.nextCursor;
+      while (cursor) {
+        const next = await request(app)
+          .get(`/api/v1/templates?owner=GPAGE&limit=2&cursor=${encodeURIComponent(cursor)}`)
+          .expect(200);
+        for (const t of next.body.data) {
+          seen.push(t.id);
+        }
+        cursor = next.body.page.nextCursor;
+        if (!cursor) {
+          expect(next.body.page.hasMore).toBe(false);
+        }
+      }
+
+      expect(seen).toEqual(createdIds);
+      expect(new Set(seen).size).toBe(createdIds.length);
+    });
+
+    it('rejects invalid limit and malformed cursor', async () => {
+      const app = createApp(new EscrowStore());
+      await request(app).get('/api/v1/templates?owner=GPAGE&limit=0').expect(400);
+      await request(app).get('/api/v1/templates?owner=GPAGE&limit=101').expect(400);
+      await request(app).get('/api/v1/templates?owner=GPAGE&limit=abc').expect(400);
+      const badCursor = await request(app).get('/api/v1/templates?owner=GPAGE&cursor=not-valid-base64-json').expect(400);
+      expect(badCursor.body.error).toBe('invalid_cursor');
+    });
+
+    it('enforces MAX_TEMPLATES_PER_OWNER and returns 409 template_limit_reached', async () => {
+      const prev = process.env.MAX_TEMPLATES_PER_OWNER;
+      process.env.MAX_TEMPLATES_PER_OWNER = '2';
+      try {
+        const app = createApp(new EscrowStore());
+        const t1 = await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GCAP', name: 'T1', mode: 'fixed', milestones: [{ amount: 100 }] })
+          .expect(201);
+        await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GCAP', name: 'T2', mode: 'fixed', milestones: [{ amount: 100 }] })
+          .expect(201);
+
+        const over = await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GCAP', name: 'T3', mode: 'fixed', milestones: [{ amount: 100 }] })
+          .expect(409);
+        expect(over.body.error).toBe('template_limit_reached');
+
+        // Another owner is unaffected
+        await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GOTHER', name: 'Other 1', mode: 'fixed', milestones: [{ amount: 100 }] })
+          .expect(201);
+
+        // Deleting one frees a slot for the capped owner
+        await request(app)
+          .delete(`/api/v1/templates/${t1.body.id}`)
+          .send({ owner: 'GCAP' })
+          .expect(200);
+        await request(app)
+          .post('/api/v1/templates')
+          .send({ owner: 'GCAP', name: 'T3 Retry', mode: 'fixed', milestones: [{ amount: 100 }] })
+          .expect(201);
+      } finally {
+        if (prev === undefined) delete process.env.MAX_TEMPLATES_PER_OWNER;
+        else process.env.MAX_TEMPLATES_PER_OWNER = prev;
+      }
+    });
+  });
 });

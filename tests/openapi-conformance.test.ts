@@ -8,11 +8,15 @@ import {
   CancelBody,
   CREATE_CONTRACT_RULES,
   CreateContractBody,
+  CreateReviewBody,
   CreateTemplateBody,
   DeleteTemplateBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   RateBody,
   ResolveBody,
@@ -343,6 +347,30 @@ const bodyCases: BodyCase[] = [
     invalid: [{ reason: 'changed my mind' }],
   },
   {
+    op: 'patch /api/v1/contracts/{id}',
+    zod: EditContractBody,
+    valid: [{ client: 'GA', title: 'Updated' }, { milestones: [100, { title: 'Phase 2', amount: '200' }] }, {}],
+    invalid: [{ title: 'x'.repeat(121) }, { milestones: [] }, { client: 'GA', extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/extend-deadline',
+    zod: ExtendDeadlineBody,
+    valid: [{ client: 'GA', fundingDeadline: '2027-01-01T00:00:00Z' }, { fundingDeadline: '2027-01-01T00:00:00Z' }],
+    invalid: [{}, { client: 'GA' }, { fundingDeadline: '2027-01-01T00:00:00Z', extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/reviews',
+    zod: CreateReviewBody,
+    valid: [{ reviewer: 'GA', rating: 5 }, { rating: 1, comment: 'Good work' }],
+    invalid: [{}, { rating: 0 }, { rating: 6 }, { rating: 4.5 }, { rating: 5, comment: 'x'.repeat(1001) }, { rating: 5, extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/link',
+    zod: LinkEscrowBody,
+    valid: [{ escrowId: 'escrow-123' }],
+    invalid: [{}, { escrowId: '' }, { escrowId: 'escrow-123', extra: true }],
+  },
+  {
     op: 'post /api/v1/templates',
     zod: CreateTemplateBody,
     valid: [
@@ -424,10 +452,12 @@ describe('request schemas match their zod validators', () => {
       jest.doMock('../src/validation/schemas', () => {
         const actual = jest.requireActual('../src/validation/schemas');
         const { z: zod } = jest.requireActual('zod');
+        const milestones25 = zod.array(actual.MilestoneItem).min(1).max(25);
         return {
           ...actual,
           RateBody: zod.object({ rating: zod.number().int().min(1).max(10) }).strict(),
-          Milestones: zod.array(actual.MilestoneItem).min(1).max(25),
+          Milestones: milestones25,
+          EditContractBody: actual.EditContractBody.extend({ milestones: milestones25.optional() }).strict(),
         };
       });
       spec = require('../src/openapi').openapi;
@@ -466,9 +496,13 @@ describe('request schemas match their zod validators', () => {
     expect(ListQuery.safeParse({ nope: '1' }).success).toBe(false);
   });
 
-  it('documents GET /templates owner from TemplateOwnerQuery', () => {
+  it('documents GET /templates query params from TemplateOwnerQuery', () => {
     const params = operation('get', '/api/v1/templates')?.parameters ?? [];
-    expect(params).toEqual([{ name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } }]);
+    expect(params).toEqual([
+      { name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } },
+      { name: 'limit', in: 'query', required: false, schema: { type: 'string', description: 'Page size (1–100, default 20)' } },
+      { name: 'cursor', in: 'query', required: false, schema: { type: 'string', description: 'Opaque cursor from a previous page.nextCursor' } },
+    ]);
     expect(TemplateOwnerQuery.safeParse({ owner: '' }).success).toBe(false);
   });
 });

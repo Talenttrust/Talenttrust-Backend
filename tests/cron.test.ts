@@ -465,16 +465,54 @@ describe('Parity reconciliation cron endpoint', () => {
       expect(getRes.body).toHaveProperty('processed');
       expect(getRes.body).toHaveProperty('succeeded');
       expect(getRes.body).toHaveProperty('failed');
+      expect(getRes.body).toHaveProperty('remaining', 0);
+      expect(getRes.body).toHaveProperty('timedOut', false);
       expect(getRes.body).toHaveProperty('checkedAt');
 
       const postRes = await request(app)
-        .post('/api/cron/deliver-webhooks')
+        .post('/api/cron/deliver-webhooks?limit=10&timeBudgetMs=5000')
         .set('Authorization', 'Bearer cron-secret');
       expect(postRes.status).toBe(200);
       expect(postRes.body.processed).toBe(0);
+      expect(postRes.body.remaining).toBe(0);
+      expect(postRes.body.timedOut).toBe(false);
 
       delete process.env.CRON_SECRET;
       delete process.env.WEBHOOK_ADMIN_TOKEN;
+    });
+
+    it('returns 400 for invalid limit or timeBudgetMs query parameters', async () => {
+      process.env.CRON_SECRET = 'cron-secret';
+      const app = createApp();
+      const auth = { Authorization: 'Bearer cron-secret' };
+
+      for (const invalid of ['0', '-1', '1.5', 'abc', '']) {
+        const res = await request(app)
+          .get(`/api/cron/deliver-webhooks?limit=${encodeURIComponent(invalid)}`)
+          .set(auth);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_limit');
+      }
+      const repeatedLimit = await request(app)
+        .get('/api/cron/deliver-webhooks?limit=1&limit=2')
+        .set(auth);
+      expect(repeatedLimit.status).toBe(400);
+      expect(repeatedLimit.body.error).toBe('invalid_limit');
+
+      for (const invalid of ['0', '-100', '1.5', 'abc', '']) {
+        const res = await request(app)
+          .post(`/api/cron/deliver-webhooks?timeBudgetMs=${encodeURIComponent(invalid)}`)
+          .set(auth);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_time_budget');
+      }
+      const repeatedBudget = await request(app)
+        .post('/api/cron/deliver-webhooks?timeBudgetMs=100&timeBudgetMs=200')
+        .set(auth);
+      expect(repeatedBudget.status).toBe(400);
+      expect(repeatedBudget.body.error).toBe('invalid_time_budget');
+
+      delete process.env.CRON_SECRET;
     });
   });
 });
