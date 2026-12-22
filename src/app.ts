@@ -185,6 +185,11 @@ export interface AppOptions {
   idempotencyRequired?: boolean;
   receiptManager?: ReceiptManager;
   registry?: Registry;
+  /**
+   * Interval for the in-process webhook retry runner, in ms. Defaults to
+   * WEBHOOK_RETRY_INTERVAL_MS; 0 disables it (serverless relies on the cron).
+   */
+  webhookRetryIntervalMs?: number;
 }
 
 export function createApp(
@@ -283,6 +288,10 @@ export function createApp(
   app.locals.closeSseStreams = () => {
     for (const closeStream of [...sseStreams]) closeStream();
   };
+  // Retry failed webhook deliveries in the long-running server. Serverless deployments
+  // leave the interval at 0 and rely on the /api/cron/deliver-webhooks cron instead.
+  const webhookRetryRunner = webhooks.startRetryRunner(options.webhookRetryIntervalMs ?? config.webhookRetryIntervalMs);
+  app.locals.stopWebhookRetryRunner = () => webhookRetryRunner.stop();
   // Strong, version-based ETags are set explicitly on contract routes.
   app.set('etag', false);
   app.disable('x-powered-by');

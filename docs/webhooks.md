@@ -186,6 +186,9 @@ Receivers can verify signatures using `verifyWebhookSignature(secret, headers, r
   - `4xx` except `408`, `425`, `429`: treated as permanent; retries stop immediately and delivery is marked `failed`.
   - `408`, `425`, `429`, `5xx`, timeouts, and network/DNS errors: retried until `maxAttempts` is reached, then marked `failed`.
 - **Backoff:** Exponential delay `min(30000, 1000 * 2^(attempt - 1))` ms with ±10% jitter. If the receiver returns a numeric non-negative `Retry-After` header (seconds), that value is used instead, capped at `30000` ms.
+- **When retries run:** A failed attempt is queued with a `nextAttemptAt` time; `WebhookManager.processDue()` sends every queued retry that is due. Two things call it:
+  - **Long-running server:** set `WEBHOOK_RETRY_INTERVAL_MS` (for example `1000`) and `createApp` starts an in-process runner that calls `processDue()` at that interval. The runner skips a tick while the previous one is still running, and it stops when the server shuts down. `0` (the default) disables it.
+  - **Vercel:** `vercel.json` schedules `GET /api/cron/deliver-webhooks` every minute. The endpoint requires `Authorization: Bearer $CRON_SECRET`, which Vercel sends automatically when `CRON_SECRET` is set. A retry can therefore wait up to about a minute past its `nextAttemptAt` on Vercel.
 - **Bounded history:** `WebhookManager` retains up to `1000` delivery records (`maxHistory`) in memory and evicts the oldest records when the cap is exceeded.
 
 ## Related Documentation

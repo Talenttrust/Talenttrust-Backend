@@ -670,10 +670,20 @@ export class WebhookManager {
     return { processed: dueDeliveries.length, succeeded, failed };
   }
 
+  /**
+   * Call {@link processDue} every `intervalMs` until `stop` is called. A non-positive
+   * interval starts nothing. A tick is skipped while the previous run is still in flight,
+   * so a slow receiver never causes the same due delivery to be sent twice at once.
+   */
   startRetryRunner(intervalMs: number): { stop: () => void } {
-    if (intervalMs <= 0) return { stop: () => {} };
+    if (!Number.isFinite(intervalMs) || intervalMs <= 0) return { stop: () => {} };
+    let running = false;
     const timer = setInterval(() => {
-      void this.processDue();
+      if (running) return;
+      running = true;
+      this.processDue()
+        .catch(() => undefined)
+        .finally(() => { running = false; });
     }, intervalMs);
     timer.unref();
     return {

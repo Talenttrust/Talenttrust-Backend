@@ -898,3 +898,119 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
   });
 });
 
+
+describe('background webhook retry runner (Issue #1815)', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  it('sends a due retry on the next tick without calling the cron', async () => {
+    let calls = 0;
+    const client = jest.fn(async () => ({ statusCode: ++calls === 1 ? 500 : 200 }));
+    const events = new StoreEventEmitter();
+    let now = 1_700_000_000_000;
+    const manager = new WebhookManager(events, { httpClient: client, queueRetriesOnly: true, random: () => 0.5, now: () => now });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', { contractId: 1 });
+    await waitFor(() => client.mock.calls.length === 1);
+    expect(manager.history(created.subscription.id)[0].status).toBe('pending');
+
+    jest.useFakeTimers();
+    const runner = manager.startRetryRunner(1000);
+    // The first retry is due 1000ms after the failed attempt.
+    now += 1000;
+    jest.advanceTimersByTime(1000);
+    await jest.runOnlyPendingTimersAsync();
+    await flush();
+    runner.stop();
+    jest.useRealTimers();
+
+    await waitFor(() => client.mock.calls.length === 2);
+    await waitFor(() => manager.history(created.subscription.id)[0].status === 'success');
+    expect(manager.history(created.subscription.id)[0].attempts).toBe(2);
+  });
+
+  it('stops calling processDue once stopped', () => {
+    jest.useFakeTimers();
+    const manager = new WebhookManager(new StoreEventEmitter(), { queueRetriesOnly: true });
+    const processDue = jest.spyOn(manager, 'processDue').mockResolvedValue({ processed: 0, succeeded: 0, failed: 0 });
+    const runner = manager.startRetryRunner(1000);
+    jest.advanceTimersByTime(1000);
+    expect(processDue).toHaveBeenCalledTimes(1);
+    runner.stop();
+    jest.advanceTimersByTime(10_000);
+    expect(processDue).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a tick while the previous run is still in flight', async () => {
+    jest.useFakeTimers();
+    const manager = new WebhookManager(new StoreEventEmitter(), { queueRetriesOnly: true });
+    let release!: () => void;
+    const processDue = jest.spyOn(manager, 'processDue').mockImplementation(
+      () => new Promise((resolve) => { release = () => resolve({ processed: 0, succeeded: 0, failed: 0 }); }),
+    );
+    const runner = manager.startRetryRunner(1000);
+    jest.advanceTimersByTime(3000);
+    expect(processDue).toHaveBeenCalledTimes(1);
+    release();
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(processDue).toHaveBeenCalledTimes(2);
+    runner.stop();
+  });
+
+  it('starts nothing for a zero or invalid interval', () => {
+    jest.useFakeTimers();
+    const manager = new WebhookManager(new StoreEventEmitter(), { queueRetriesOnly: true });
+    const processDue = jest.spyOn(manager, 'processDue');
+    manager.startRetryRunner(0).stop();
+    manager.startRetryRunner(-5).stop();
+    manager.startRetryRunner(Number.NaN).stop();
+    jest.advanceTimersByTime(60_000);
+    expect(processDue).not.toHaveBeenCalled();
+  });
+
+  it('createApp starts the runner from the configured interval and exposes a stop function', () => {
+    const start = jest.spyOn(WebhookManager.prototype, 'startRetryRunner');
+    try {
+      const app = createApp(new EscrowStore(), undefined, { webhookRetryIntervalMs: 1000 });
+      expect(start).toHaveBeenCalledWith(1000);
+      expect(typeof app.locals.stopWebhookRetryRunner).toBe('function');
+      app.locals.stopWebhookRetryRunner();
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it('createApp reads WEBHOOK_RETRY_INTERVAL_MS when no interval is passed', () => {
+    const previous = process.env.WEBHOOK_RETRY_INTERVAL_MS;
+    process.env.WEBHOOK_RETRY_INTERVAL_MS = '1000';
+    try {
+      jest.isolateModules(() => {
+        /* eslint-disable @typescript-eslint/no-var-requires */
+        const { createApp: isolatedCreateApp } = require('../src/app');
+        const { WebhookManager: IsolatedManager } = require('../src/webhooks');
+        const { EscrowStore: IsolatedStore } = require('../src/store');
+        const start = jest.spyOn(IsolatedManager.prototype, 'startRetryRunner');
+        const app = isolatedCreateApp(new IsolatedStore());
+        expect(start).toHaveBeenCalledWith(1000);
+        app.locals.stopWebhookRetryRunner();
+      });
+    } finally {
+      if (previous === undefined) delete process.env.WEBHOOK_RETRY_INTERVAL_MS;
+      else process.env.WEBHOOK_RETRY_INTERVAL_MS = previous;
+    }
+  });
+
+  it('vercel.json schedules the deliver-webhooks cron', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const vercel = require('../vercel.json') as { crons: Array<{ path: string; schedule: string }> };
+    const cron = vercel.crons.find((entry) => entry.path === '/api/cron/deliver-webhooks');
+    expect(cron).toBeDefined();
+    expect(cron!.schedule).toMatch(/^\S+ \S+ \S+ \S+ \S+$/);
+  });
+});
