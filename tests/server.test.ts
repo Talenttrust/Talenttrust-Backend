@@ -53,6 +53,16 @@ describe('Server lifecycle', () => {
     await close();
   });
 
+  it('stops the webhook retry runner on close', async () => {
+    const app = express();
+    const stopRunner = jest.fn();
+    app.locals.stopWebhookRetryRunner = stopRunner;
+    const { close } = startServer({ app, port: 0 });
+    expect(stopRunner).not.toHaveBeenCalled();
+    await close();
+    expect(stopRunner).toHaveBeenCalledTimes(1);
+  });
+
   it('closes registered SSE streams as graceful shutdown begins', async () => {
     const app = express();
     const closeStreams = jest.fn();

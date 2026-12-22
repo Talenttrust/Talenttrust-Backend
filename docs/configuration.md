@@ -173,3 +173,16 @@ invalid values fail application startup.
 If the configured store throws, requests fail open (are allowed), the first
 error per instance is logged once at `warn` level, and each error increments
 `rate_limit_store_errors_total{policy}` on `/metrics`.
+
+## Webhook retry runner
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `WEBHOOK_RETRY_INTERVAL_MS` | `0` | How often, in milliseconds, the long-running server sends webhook retries that are due. `0` disables the in-process runner. Must be a non-negative integer. |
+
+Failed webhook deliveries are queued for retry rather than retried inline. In the
+long-running server (`npm start`), set `WEBHOOK_RETRY_INTERVAL_MS` (for example
+`1000`) so queued retries are sent without an external trigger; the runner stops
+during graceful shutdown. On Vercel leave it at `0`: the
+`/api/cron/deliver-webhooks` cron in `vercel.json` sends due retries every minute.
+See [webhooks.md](webhooks.md#failure-handling-retries--history).

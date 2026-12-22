@@ -178,6 +178,11 @@ function createDefaultStore(seedDemoData: boolean): EscrowStore {
   return seedDemoData ? store.seed() : store;
 }
 
+  /**
+   * Interval for the in-process webhook retry runner, in ms. Defaults to
+   * WEBHOOK_RETRY_INTERVAL_MS; 0 disables it (serverless relies on the cron).
+   */
+  webhookRetryIntervalMs?: number;
 export function createApp(deps: AppDeps = {}) {
   const seedDemoData = process.env.SEED_DEMO_DATA !== 'false';
   const store = deps.store ?? createDefaultStore(seedDemoData);
@@ -255,6 +260,10 @@ export function createApp(deps: AppDeps = {}) {
   const requireToken = createRequireAuth(auth.secret, auth.now, true, authStateStore);
 
   const app = express();
+  // Retry failed webhook deliveries in the long-running server. Serverless deployments
+  // leave the interval at 0 and rely on the /api/cron/deliver-webhooks cron instead.
+  const webhookRetryRunner = webhooks.startRetryRunner(options.webhookRetryIntervalMs ?? config.webhookRetryIntervalMs);
+  app.locals.stopWebhookRetryRunner = () => webhookRetryRunner.stop();
   app.locals.webhooks = webhooks;
   const streams = createStreams(store.events);
   app.locals.closeSseStreams = streams.closeAll;
