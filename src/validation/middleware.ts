@@ -11,9 +11,13 @@ export interface ValidationDetail {
 type Location = 'params' | 'query' | 'body';
 
 function formatZodError(error: ZodError, prefix: Location): ValidationDetail[] {
-  return error.issues.map((issue) => {
+  return error.issues.flatMap((issue) => {
     const path = issue.path.map(String).join('.');
-    return { path: path ? `${prefix}.${path}` : prefix, message: issue.message };
+    if (issue.code === 'unrecognized_keys') {
+      const base = path ? `${prefix}.${path}` : prefix;
+      return issue.keys.map((key) => ({ path: `${base}.${key}`, message: issue.message }));
+    }
+    return [{ path: path ? `${prefix}.${path}` : prefix, message: issue.message }];
   });
 }
 

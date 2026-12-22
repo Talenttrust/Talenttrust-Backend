@@ -44,6 +44,7 @@ import {
   CancelBody,
   ListQuery,
   ReputationAddressParam,
+  ReputationListQuery,
   TemplateIdParam,
   CreateTemplateBody,
   UpdateTemplateBody,
@@ -920,6 +921,7 @@ export function createApp(deps: AppDeps = {}) {
   v1.use(createContractsRouter({ segment: 'main1', ...contractRouteDeps }));
   v1.get(
     '/reputation',
+    validate({ query: ReputationListQuery }),
     wrap((req) =>
       store.listReputation({
         sort: req.query.sort,

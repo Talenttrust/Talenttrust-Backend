@@ -19,6 +19,7 @@ import {
   LinkEscrowBody,
   ListQuery,
   MilestoneIndexParam,
+  ReputationListQuery,
   RateBody,
   ReputationAddressParam,
   ResolveBody,
@@ -181,6 +182,31 @@ export const listQueryDocs: Record<string, ParamDoc> = {
   q: {
     description: 'Case-insensitive substring search on contract title (1–64 characters, trimmed)',
     schema: { minLength: 1, maxLength: 64 },
+  },
+};
+
+/** Descriptions, plus the constraints GET /reputation checks itself, for the ReputationListQuery parameters. */
+export const reputationQueryDocs: Record<string, ParamDoc> = {
+  sort: {
+    description: 'Sort order for the leaderboard',
+    schema: { type: 'string', enum: ['score', 'completed', 'average'], default: 'score' },
+  },
+  minCompleted: {
+    description: 'Minimum number of completed contracts',
+    schema: { type: 'integer', minimum: 0, default: 1 },
+  },
+  limit: { description: 'Page size', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
+  cursor: {
+    description: 'page.nextCursor from the previous page (same sort and time window)',
+    schema: { type: 'string' },
+  },
+  since: {
+    description: 'ISO 8601 date/timestamp lower bound (inclusive) for reviews included in the ranking; mutually exclusive with windowDays',
+    schema: { type: 'string', format: 'date-time' },
+  },
+  windowDays: {
+    description: 'Rolling lookback window in days (positive integer); mutually exclusive with since',
+    schema: { type: 'integer', minimum: 1 },
   },
 };
 
@@ -1589,24 +1615,7 @@ const spec = {
           'score = round2((C * m + totalRating) / (C + completedContracts)) with m the global mean rating (3 when there ' +
           'are none) and C = REPUTATION_PRIOR_WEIGHT (default 5). Ties break by completedContracts desc, then address. ' +
           'Optionally filter to a recent time window with since or windowDays (mutually exclusive) using a window-specific global mean.',
-        parameters: [
-          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['score', 'completed', 'average'], default: 'score' } },
-          { name: 'minCompleted', in: 'query', schema: { type: 'integer', minimum: 0, default: 1 } },
-          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
-          { name: 'cursor', in: 'query', schema: { type: 'string' }, description: 'page.nextCursor from the previous page (same sort and time window)' },
-          {
-            name: 'since',
-            in: 'query',
-            schema: { type: 'string', format: 'date-time' },
-            description: 'ISO 8601 date/timestamp lower bound (inclusive) for reviews included in the ranking; mutually exclusive with windowDays',
-          },
-          {
-            name: 'windowDays',
-            in: 'query',
-            schema: { type: 'integer', minimum: 1 },
-            description: 'Rolling lookback window in days (positive integer); mutually exclusive with since',
-          },
-        ],
+        parameters: zodParameters(ReputationListQuery, 'query', reputationQueryDocs),
         responses: {
           ...ok('Leaderboard page', {
             type: 'object',

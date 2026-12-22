@@ -8031,6 +8031,8 @@
           {
             "name": "sort",
             "in": "query",
+            "required": false,
+            "description": "Sort order for the leaderboard",
             "schema": {
               "type": "string",
               "enum": [
@@ -8044,6 +8046,8 @@
           {
             "name": "minCompleted",
             "in": "query",
+            "required": false,
+            "description": "Minimum number of completed contracts",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -8053,6 +8057,8 @@
           {
             "name": "limit",
             "in": "query",
+            "required": false,
+            "description": "Page size",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -8063,28 +8069,31 @@
           {
             "name": "cursor",
             "in": "query",
+            "required": false,
+            "description": "page.nextCursor from the previous page (same sort and time window)",
             "schema": {
               "type": "string"
-            },
-            "description": "page.nextCursor from the previous page (same sort and time window)"
+            }
           },
           {
             "name": "since",
             "in": "query",
+            "required": false,
+            "description": "ISO 8601 date/timestamp lower bound (inclusive) for reviews included in the ranking; mutually exclusive with windowDays",
             "schema": {
               "type": "string",
               "format": "date-time"
-            },
-            "description": "ISO 8601 date/timestamp lower bound (inclusive) for reviews included in the ranking; mutually exclusive with windowDays"
+            }
           },
           {
             "name": "windowDays",
             "in": "query",
+            "required": false,
+            "description": "Rolling lookback window in days (positive integer); mutually exclusive with since",
             "schema": {
               "type": "integer",
               "minimum": 1
-            },
-            "description": "Rolling lookback window in days (positive integer); mutually exclusive with since"
+            }
           }
         ],
         "responses": {

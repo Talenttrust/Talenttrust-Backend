@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore, Reputation } from '../src/store';
+import { openapi } from '../src/openapi';
+import { ReputationListQuery } from '../src/validation/schemas';
 
 function addCompletedRatedJob(store: EscrowStore, client: string, freelancer: string, rating: number) {
   const c = store.create({ client, freelancer, milestones: [{ amount: 100 }] });
@@ -443,5 +445,58 @@ describe('Reputation leaderboard, Bayesian ranking, and rating histogram', () =>
       const res = await request(app).get(`/api/v1/reputation?${q}`).expect(400);
       expect(res.body.error).toBe('invalid_since');
     }
+  });
+});
+
+describe('GET /api/v1/reputation query validation', () => {
+  let app: ReturnType<typeof createApp>;
+
+  beforeEach(() => {
+    const store = new EscrowStore();
+    addCompletedRatedJob(store, 'GCLIENT', 'GFREELANCER', 5);
+    app = createApp(store);
+  });
+
+  it('returns 400 validation_failed naming an unknown query parameter', async () => {
+    const res = await request(app).get('/api/v1/reputation?limt=5').expect(400);
+    expect(res.body.error).toBe('validation_failed');
+    expect(res.body.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: 'query.limt' })]),
+    );
+  });
+
+  it('returns 400 validation_failed for repeated query parameters', async () => {
+    const res = await request(app).get('/api/v1/reputation?sort=score&sort=completed').expect(400);
+    expect(res.body.error).toBe('validation_failed');
+    expect(res.body.details).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: 'query.sort' })]),
+    );
+  });
+
+  it('keeps the store error codes for bad sort, limit and since values', async () => {
+    const badSort = await request(app).get('/api/v1/reputation?sort=nope').expect(400);
+    expect(badSort.body.error).toBe('invalid_sort');
+    const badLimit = await request(app).get('/api/v1/reputation?limit=0').expect(400);
+    expect(badLimit.body.error).toBe('invalid_limit');
+    const badMin = await request(app).get('/api/v1/reputation?minCompleted=-1').expect(400);
+    expect(badMin.body.error).toBe('invalid_min_completed');
+    const badSince = await request(app).get('/api/v1/reputation?since=not-a-date').expect(400);
+    expect(badSince.body.error).toBe('invalid_since');
+  });
+
+  it('keeps accepting valid query parameters', async () => {
+    const res = await request(app)
+      .get('/api/v1/reputation?sort=completed&minCompleted=0&limit=5&windowDays=30')
+      .expect(200);
+    expect(res.body.data.length).toBeGreaterThan(0);
+  });
+
+  it('documents exactly the ReputationListQuery keys as query parameters', () => {
+    const params =
+      (openapi as unknown as {
+        paths: Record<string, { get?: { parameters?: Array<{ name: string; in: string }> } }>;
+      }).paths['/api/v1/reputation'].get?.parameters ?? [];
+    const queryNames = params.filter((p) => p.in === 'query').map((p) => p.name);
+    expect(queryNames.sort()).toEqual(Object.keys(ReputationListQuery.shape).sort());
   });
 });
