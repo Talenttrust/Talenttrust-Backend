@@ -209,7 +209,8 @@ const spec = {
       'parameter so clients can download only the fields they need.\n\n' +
       '**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. ' +
       'Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your ' +
-      'Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT. ' +
+      'Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT and an opaque refresh token. ' +
+      'Use `POST /api/v1/auth/refresh` to rotate the refresh token; reuse revokes that token family. ' +
       'Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`).',
   },
   servers: [{ url: '/' }],
@@ -799,14 +800,13 @@ const spec = {
     '/api/v1/auth/logout': {
       post: {
         tags: ['Auth'],
-        summary: 'Revoke the presented wallet token',
+        summary: 'Revoke the presented wallet token and its refresh family',
         description:
-          'Revokes the bearer token by its `jti` until it would have expired. Later requests with that token get ' +
-          '401 with `WWW-Authenticate: Bearer`; other tokens of the same wallet keep working. The revocation list ' +
-          'is held in memory per process.',
+          'Revokes the bearer token by its `jti` and its refresh-token family. All access and refresh tokens in that ' +
+          'family are rejected. Revocation state is held in memory per process and is not shared across replicas.',
         security: [{ bearerAuth: [] }],
         responses: {
-          204: { description: 'Token revoked' },
+          204: { description: 'Access token and refresh-token family revoked' },
           401: errorResponse('Missing, invalid, expired or already revoked token'),
         },
       },
@@ -817,12 +817,33 @@ const spec = {
         summary: 'Exchange a signed challenge for a bearer token',
         description:
           'Verifies the HMAC, challenge expiry, address match, and ed25519 signature. ' +
-          'Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.',
+          'Returns an HS256 access JWT and an opaque refresh token. Access lifetime is configured by ' +
+          '`WALLET_TOKEN_TTL_SECONDS` (default 3600 seconds); refresh lifetime is configured by ' +
+          '`WALLET_REFRESH_TTL_SECONDS` (default 604800 seconds). Refresh tokens are stored as hashes.',
         requestBody: { required: true, content: json({ $ref: '#/components/schemas/TokenRequest' }) },
         responses: {
-          ...ok('Token issued.', { $ref: '#/components/schemas/TokenResponse' }),
+          ...ok('Access and refresh tokens issued.', { $ref: '#/components/schemas/TokenResponse' }),
           401: errorResponse('invalid_challenge / challenge_expired / challenge_replayed / invalid_signature.'),
           429: errorResponse('Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After'),
+          503: errorResponse('Refresh-token storage is at capacity (auth_unavailable).'),
+        },
+      },
+    },
+    '/api/v1/auth/refresh': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Rotate a single-use refresh token',
+        description:
+          'Accepts an opaque refresh token and returns a new access/refresh pair. The supplied token is invalidated. ' +
+          'Reusing a consumed token revokes the whole family, including family-bound access JWTs. Refresh state is ' +
+          'per-process in memory; use a shared atomic store for multi-instance deployments. Responses are no-store.',
+        requestBody: { required: true, content: json({ $ref: '#/components/schemas/RefreshRequest' }) },
+        responses: {
+          ...ok('Rotated access and refresh tokens.', { $ref: '#/components/schemas/TokenResponse' }),
+          400: errorResponse('Missing refreshToken (invalid_refresh_token).'),
+          401: errorResponse('Invalid/expired refresh token or reuse detected; reuse revokes its family.'),
+          429: errorResponse('Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After'),
+          503: errorResponse('Refresh-token storage is at capacity (auth_unavailable).'),
         },
       },
     },
@@ -2131,10 +2152,20 @@ const spec = {
       },
       TokenResponse: {
         type: 'object',
+        required: ['token', 'tokenType', 'expiresAt', 'refreshToken', 'refreshExpiresAt'],
         properties: {
-          token: { type: 'string' },
+          token: { type: 'string', description: 'Short-lived HS256 access JWT.' },
           tokenType: { type: 'string', enum: ['Bearer'] },
           expiresAt: { type: 'string', format: 'date-time' },
+          refreshToken: { type: 'string', description: 'Opaque single-use refresh bearer value; only its SHA-256 hash is stored server-side.' },
+          refreshExpiresAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      RefreshRequest: {
+        type: 'object',
+        required: ['refreshToken'],
+        properties: {
+          refreshToken: { type: 'string', minLength: 1, description: 'Opaque refresh token returned by token issuance or the previous rotation.' },
         },
       },
       DriftItem: {

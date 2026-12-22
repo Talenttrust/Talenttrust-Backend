@@ -58,7 +58,7 @@ import { randomBytes } from 'crypto';
 import { buildChallenge, verifyChallenge, consumeNonce } from './auth/challenge';
 import { issueWalletToken } from './auth/jwt';
 import { createRequireAuth, WalletAuthRequest } from './auth/middleware';
-import { TokenRevocationList } from './auth/revocation';
+import { RefreshTokenStore, TokenRevocationList } from './auth/revocation';
 import { ReceiptManager, hashContractState, verifyReceipt } from './receipts';
 import { createRateLimiterFromEnv, type RateLimitPolicy } from './rateLimit';
 
@@ -272,9 +272,10 @@ export function createApp(
     ));
   // Per-process jti revocation list fed by POST /api/v1/auth/logout.
   const revokedTokens = new TokenRevocationList({ now: auth.now });
-  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, revokedTokens);
+  const refreshTokens = new RefreshTokenStore({ now: auth.now });
+  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, revokedTokens, refreshTokens);
   // Logout always needs a valid token, even in legacy (auth optional) mode.
-  const requireToken = createRequireAuth(auth.secret, auth.now, true, revokedTokens);
+  const requireToken = createRequireAuth(auth.secret, auth.now, true, revokedTokens, refreshTokens);
 
   const app = express();
   const sseStreams = new Set<() => void>();
@@ -603,19 +604,59 @@ export function createApp(
 
       // Mark the nonce as consumed so the challenge can't be replayed in this process.
       consumeNonce(result.payload.nonce);
-      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now);
-      return { token, tokenType: 'Bearer', expiresAt };
+      const refresh = refreshTokens.createFamily(address, config.walletRefreshTtlSeconds);
+      if (!refresh) throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now, {
+        familyId: refresh.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return {
+        token,
+        tokenType: 'Bearer',
+        expiresAt,
+        refreshToken: refresh.refreshToken,
+        refreshExpiresAt: refresh.expiresAt,
+      };
     }),
   );
 
-  // POST /api/v1/auth/logout  (Authorization: Bearer <token>) — revokes this token only.
+  // POST /api/v1/auth/refresh { refreshToken } — single-use, hash-backed rotation.
+  v1.post(
+    '/auth/refresh',
+    rateLimit('auth'),
+    wrap((req) => {
+      const refreshToken = req.body?.refreshToken;
+      if (typeof refreshToken !== 'string' || !refreshToken) {
+        throw new HttpError(400, 'invalid_refresh_token', 'refreshToken is required');
+      }
+      const rotated = refreshTokens.rotate(refreshToken, config.walletRefreshTtlSeconds);
+      if (!rotated.ok) {
+        if (rotated.reason === 'capacity') {
+          throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+        }
+        throw new HttpError(
+          401,
+          rotated.reason === 'reused' ? 'refresh_token_reused' : 'invalid_refresh_token',
+          rotated.reason === 'reused' ? 'Refresh token reuse detected; the session has been revoked' : 'Refresh token is invalid or expired',
+        );
+      }
+      const { token, expiresAt } = issueWalletToken(rotated.address, auth.secret, auth.now, {
+        familyId: rotated.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return { token, tokenType: 'Bearer', expiresAt, refreshToken: rotated.refreshToken, refreshExpiresAt: rotated.expiresAt };
+    }),
+  );
+
+  // POST /api/v1/auth/logout (Authorization: Bearer <token>) revokes this access token and its refresh family.
   v1.post(
     '/auth/logout',
     requireToken,
     wrap((req, res) => {
-      const { jti, exp } = (req as WalletAuthRequest).auth!;
+      const { jti, exp, familyId } = (req as WalletAuthRequest).auth!;
       // verifyWalletToken accepts a token for the whole `exp` second, so keep the entry until it ends.
       revokedTokens.revoke(jti, (exp + 1) * 1000);
+      if (familyId) refreshTokens.revokeFamily(familyId);
       res.status(204).end();
     }),
   );

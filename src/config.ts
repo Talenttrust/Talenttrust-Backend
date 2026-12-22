@@ -80,6 +80,10 @@ export const config = {
   rpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',
   txTimeoutSeconds: envInt('TX_TIMEOUT_SECONDS', { default: 300 }),
   frontendUrl: process.env.FRONTEND_URL || 'https://talenttrust-frontend.vercel.app',
+  /** Wallet access-token lifetime in seconds (default 1 hour; max 1 year). */
+  walletTokenTtlSeconds: envInt('WALLET_TOKEN_TTL_SECONDS', { default: 3600, max: 31_536_000 }),
+  /** Opaque wallet refresh-token lifetime in seconds (default 7 days; max 1 year). */
+  walletRefreshTtlSeconds: envInt('WALLET_REFRESH_TTL_SECONDS', { default: 604800, max: 31_536_000 }),
   disputeSlaHours: envInt('DISPUTE_SLA_HOURS', { default: 72 }),
   version: '1.0.0',
   /** Per-call Soroban RPC timeout. */

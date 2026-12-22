@@ -173,6 +173,15 @@ describe('Rate limit middleware integration', () => {
     expect(limited.headers['ratelimit-limit']).toBe('2');
   });
 
+  it('applies auth policy to POST /api/v1/auth/refresh', async () => {
+    const app = makeApp({ auth: 2 });
+    await request(app).post('/api/v1/auth/refresh').send({ refreshToken: 'bad' });
+    await request(app).post('/api/v1/auth/refresh').send({ refreshToken: 'bad' });
+    const limited = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: 'bad' }).expect(429);
+    expect(limited.body.error).toBe('rate_limited');
+    expect(limited.headers['ratelimit-limit']).toBe('2');
+  });
+
   // --- tx policy ---
   it('applies tx policy to POST /api/v1/tx/build', async () => {
     const app = makeApp({ tx: 2 });

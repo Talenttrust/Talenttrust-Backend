@@ -2,6 +2,8 @@ import { envInt } from '../src/config';
 
 const NUMERIC_ENV_VARS = [
   'TX_TIMEOUT_SECONDS',
+  'WALLET_TOKEN_TTL_SECONDS',
+  'WALLET_REFRESH_TTL_SECONDS',
   'DISPUTE_SLA_HOURS',
   'RPC_TIMEOUT_MS',
   'CHAIN_STATUS_TTL_MS',
@@ -17,6 +19,8 @@ const NUMERIC_ENV_VARS = [
 
 const POSITIVE_ONLY_VARS = [
   'TX_TIMEOUT_SECONDS',
+  'WALLET_TOKEN_TTL_SECONDS',
+  'WALLET_REFRESH_TTL_SECONDS',
   'DISPUTE_SLA_HOURS',
   'RPC_TIMEOUT_MS',
   'CHAIN_STATUS_TTL_MS',
@@ -105,6 +109,8 @@ describe('config numeric environment variables', () => {
   it('uses unchanged defaults when all numeric env vars are unset', () => {
     const cfg = loadConfigWithEnv({});
     expect(cfg.txTimeoutSeconds).toBe(300);
+    expect(cfg.walletTokenTtlSeconds).toBe(3600);
+    expect(cfg.walletRefreshTtlSeconds).toBe(604800);
     expect(cfg.disputeSlaHours).toBe(72);
     expect(cfg.rpcTimeoutMs).toBe(4000);
     expect(cfg.chainStatusTtlMs).toBe(15000);
@@ -121,6 +127,8 @@ describe('config numeric environment variables', () => {
   it('parses valid values for every numeric env var', () => {
     const cfg = loadConfigWithEnv({
       TX_TIMEOUT_SECONDS: '600',
+      WALLET_TOKEN_TTL_SECONDS: '900',
+      WALLET_REFRESH_TTL_SECONDS: '1209600',
       DISPUTE_SLA_HOURS: '48',
       RPC_TIMEOUT_MS: '2500',
       CHAIN_STATUS_TTL_MS: '30000',
@@ -134,6 +142,8 @@ describe('config numeric environment variables', () => {
       TX_CACHE_MAX: '500',
     });
     expect(cfg.txTimeoutSeconds).toBe(600);
+    expect(cfg.walletTokenTtlSeconds).toBe(900);
+    expect(cfg.walletRefreshTtlSeconds).toBe(1209600);
     expect(cfg.disputeSlaHours).toBe(48);
     expect(cfg.rpcTimeoutMs).toBe(2500);
     expect(cfg.chainStatusTtlMs).toBe(30000);

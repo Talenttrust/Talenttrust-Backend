@@ -1,6 +1,8 @@
 import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
+import type { Application } from 'express';
 import { createApp } from '../src/app';
+import { config } from '../src/config';
 import { EscrowStore, HttpError } from '../src/store';
 import { authHeader } from './helpers/auth';
 import { buildChallenge, verifyChallenge, consumeNonce, resetNonces, CHALLENGE_TTL_SECONDS } from '../src/auth/challenge';
@@ -14,6 +16,22 @@ const AUTH_SECRET = 'test-secret-must-be-at-least-32-bytes-long!!!';
 function makeApp(now?: () => number) {
   const store = new EscrowStore();
   return { store, app: createApp({ store, authSecret: AUTH_SECRET, now }) };
+}
+
+async function issueTokenPair(keypair: Keypair, app: Application) {
+  const address = keypair.publicKey();
+  const challengeResponse = await request(app).get(`/api/v1/auth/challenge?address=${encodeURIComponent(address)}`);
+  const { challenge } = challengeResponse.body as { challenge: string };
+  const signature = Buffer.from(keypair.sign(Buffer.from(challenge, 'utf-8'))).toString('base64');
+  const response = await request(app).post('/api/v1/auth/token').send({ address, challenge, signature });
+  if (response.status !== 200) throw new Error(`Token issuance failed: ${JSON.stringify(response.body)}`);
+  return response.body as {
+    token: string;
+    tokenType: string;
+    expiresAt: string;
+    refreshToken: string;
+    refreshExpiresAt: string;
+  };
 }
 
 describe('wallet-signature auth', () => {
@@ -211,6 +229,109 @@ describe('wallet-signature auth', () => {
       });
       expect(res.status).toBe(400);
       expect(res.body.error).toBe('invalid_signature');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Auth: refresh rotation and family revocation
+  // ---------------------------------------------------------------------------
+
+  describe('POST /api/v1/auth/refresh', () => {
+    it('uses the configured access and refresh TTLs for issuance and rotation', async () => {
+      const previousAccessTtl = config.walletTokenTtlSeconds;
+      const previousRefreshTtl = config.walletRefreshTtlSeconds;
+      config.walletTokenTtlSeconds = 90;
+      config.walletRefreshTtlSeconds = 600;
+      try {
+        const { app } = makeApp();
+        const pair = await issueTokenPair(Keypair.random(), app);
+        const claims = JSON.parse(Buffer.from(pair.token.split('.')[1], 'base64url').toString('utf8')) as { iat: number; exp: number };
+        expect(claims.exp - claims.iat).toBe(90);
+        expect(verifyWalletToken(pair.token, AUTH_SECRET).ok).toBe(true);
+        const remainingRefreshSeconds = (new Date(pair.refreshExpiresAt).getTime() - Date.now()) / 1000;
+        expect(remainingRefreshSeconds).toBeGreaterThan(599);
+        expect(remainingRefreshSeconds).toBeLessThanOrEqual(600);
+
+        const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+        const rotatedRemainingSeconds = (new Date(rotated.body.refreshExpiresAt).getTime() - Date.now()) / 1000;
+        expect(rotatedRemainingSeconds).toBeGreaterThan(599);
+        expect(rotatedRemainingSeconds).toBeLessThanOrEqual(600);
+      } finally {
+        config.walletTokenTtlSeconds = previousAccessTtl;
+        config.walletRefreshTtlSeconds = previousRefreshTtl;
+      }
+    });
+
+    it('rotates a refresh token and returns a usable new access/refresh pair', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      expect(pair.refreshToken).not.toContain('.');
+      expect(new Date(pair.refreshExpiresAt).getTime()).toBeGreaterThan(new Date(pair.expiresAt).getTime());
+
+      const response = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(response.status).toBe(200);
+      expect(response.body.token).not.toBe(pair.token);
+      expect(response.body.refreshToken).not.toBe(pair.refreshToken);
+      expect(response.body.tokenType).toBe('Bearer');
+      const created = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${response.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(created.status).toBe(201);
+    });
+
+    it('revokes the entire family when a consumed refresh token is reused', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+
+      const replay = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(replay.status).toBe(401);
+      expect(replay.body.error).toBe('refresh_token_reused');
+      const protectedRequest = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${rotated.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(protectedRequest.status).toBe(401);
+    });
+
+    it('rejects an expired refresh token', async () => {
+      let nowMs = Date.now();
+      const { app } = makeApp(() => nowMs);
+      const pair = await issueTokenPair(Keypair.random(), app);
+      nowMs += (7 * 24 * 60 * 60 + 1) * 1000;
+      const response = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('invalid_refresh_token');
+    });
+
+    it('revokes the refresh family on logout', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const rotated = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken }).expect(200);
+
+      await request(app).post('/api/v1/auth/logout').set('Authorization', `Bearer ${pair.token}`).expect(204);
+      const refreshAgain = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: rotated.body.refreshToken });
+      expect(refreshAgain.status).toBe(401);
+      const accessAgain = await request(app)
+        .post('/api/v1/contracts')
+        .set('Authorization', `Bearer ${rotated.body.token}`)
+        .send({ freelancer: Keypair.random().publicKey(), milestones: [{ amount: 100 }] });
+      expect(accessAgain.status).toBe(401);
+    });
+
+    it('uses no-store headers for successful and failed refresh responses', async () => {
+      const { app } = makeApp();
+      const pair = await issueTokenPair(Keypair.random(), app);
+      const success = await request(app).post('/api/v1/auth/refresh').send({ refreshToken: pair.refreshToken });
+      expect(success.status).toBe(200);
+      expect(success.headers['cache-control']).toBe('no-store');
+      expect(success.headers.pragma).toBe('no-cache');
+
+      const failure = await request(app).post('/api/v1/auth/refresh').send({});
+      expect(failure.status).toBe(400);
+      expect(failure.headers['cache-control']).toBe('no-store');
+      expect(failure.headers.pragma).toBe('no-cache');
     });
   });
 
@@ -623,6 +744,8 @@ describe('wallet-signature auth', () => {
       const spec = await request(app).get('/openapi.json');
       expect(spec.body.paths['/api/v1/auth/challenge']?.get).toBeDefined();
       expect(spec.body.paths['/api/v1/auth/token']?.post).toBeDefined();
+      expect(spec.body.paths['/api/v1/auth/refresh']?.post).toBeDefined();
+      expect(spec.body.components.schemas.TokenResponse.required).toContain('refreshToken');
     });
   });
 

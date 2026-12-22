@@ -1,164 +1,48 @@
-# Auth request lifecycle
+# Wallet authentication and refresh lifecycle
 
-This guide traces the current backend auth flow from the moment an HTTP request arrives until the response is returned. The implementation is split across the Express router layer, validation middleware, auth middleware, service logic, and the SQLite persistence layer.
+The backend authenticates Stellar wallets by challenge signature. A successful challenge exchange returns a short-lived HS256 access JWT and an opaque, single-use refresh token. Refresh tokens rotate on every successful refresh; reusing a consumed token revokes the entire token family.
 
-## High-level path
+## Sign in
 
-```mermaid
-flowchart LR
-  A[Client request] --> B[Router]
-  B --> C[Request validation]
-  C -->|invalid| D[400 validation_error]
-  C -->|valid| E{Auth endpoint or protected route?}
+1. Request `GET /api/v1/auth/challenge?address=G…` for a Stellar public address.
+2. Sign the exact UTF-8 `challenge` string with the corresponding ed25519 wallet key.
+3. Exchange the address, challenge, and Base64 signature at `POST /api/v1/auth/token`.
+4. Keep the returned access token and refresh token securely. Send the access token as `Authorization: Bearer <token>` to protected routes. Submit the refresh token only to the refresh endpoint.
 
-  E -->|auth endpoint| F[Auth handler]
-  F --> G[AuthService]
-  G --> H[(SQLite users table)]
-  G --> I[Issue JWTs or rotate refresh tokens]
-  I --> J[200/201/401 response]
+The token endpoint verifies the challenge HMAC, expiry, address, and wallet signature, then consumes the nonce to prevent replay. It creates a refresh-token family and returns:
 
-  E -->|protected route| K[requireAuth]
-  K -->|unauthorized| L[401 unauthorized]
-  K -->|authorized| M[requirePermission]
-  M -->|forbidden| N[403 forbidden]
-  M -->|allowed| O[Controller / service]
-  O --> P[Repository]
-  P --> H
-  O --> Q[200/404/500 response]
+```json
+{
+  "token": "<short-lived HS256 JWT>",
+  "tokenType": "Bearer",
+  "expiresAt": "<access-token expiry in ISO 8601>",
+  "refreshToken": "<opaque one-time bearer value>",
+  "refreshExpiresAt": "<refresh-token expiry in ISO 8601>"
+}
 ```
 
-## 1. Request enters the router
+`WALLET_TOKEN_TTL_SECONDS` controls the access JWT lifetime (default `3600`, one hour). `WALLET_REFRESH_TTL_SECONDS` controls each newly issued refresh token's lifetime (default `604800`, seven days). Both must be positive whole seconds and are bounded to one year. Access JWTs carry a session-family identifier so that family revocation can invalidate all still-live access tokens from that session.
 
-The first stop is the route layer.
+## Refresh and reuse detection
 
-- Auth endpoints live in [src/routes/auth.routes.ts](src/routes/auth.routes.ts).
-- Protected resources such as contracts are mounted in [src/routes/contracts.routes.ts](src/routes/contracts.routes.ts).
+Send `POST /api/v1/auth/refresh` with JSON `{ "refreshToken": "…" }`. A successful response contains a newly issued access/refresh pair. The submitted refresh token is marked used and cannot be used again; store the newly returned refresh token and discard the previous value.
 
-For example:
+If a consumed refresh token is presented again before it expires, the backend treats that as possible token theft and revokes the whole family. This invalidates refresh tokens in that family and causes family-bound access JWTs to fail authentication. Requests using unknown, expired, or revoked refresh tokens receive `401`. Refresh requests use the auth rate-limit policy and auth responses include `Cache-Control: no-store` and `Pragma: no-cache`.
 
-- `POST /auth/login` validates credentials and calls the auth service.
-- `POST /auth/logout` validates the caller with auth middleware before revoking the refresh token.
-- `GET /api/v1/contracts` passes through auth and permission middleware before the controller executes.
+## Logout
 
-## 2. Validation runs before the handler
+Send `POST /api/v1/auth/logout` with a valid access bearer token. Logout revokes that access JWT by its `jti` and revokes its refresh family, invalidating the family's other access and refresh tokens as well. The response is `204 No Content`.
 
-Before business logic runs, the request is validated with Zod through [src/middleware/validate.middleware.ts](src/middleware/validate.middleware.ts).
+## State and deployment limits
 
-The middleware:
+Challenge nonce consumption, access-token revocations, and refresh-token state are kept in bounded in-memory stores, consistent with the rest of this backend. Refresh secrets are generated from cryptographically secure random bytes; only SHA-256 hashes of their raw values are stored, together with the family id, wallet address, expiry, and used state. The store fails closed on capacity exhaustion instead of evicting live refresh security state.
 
-- parses the request body, query, and params together,
-- replaces the request object with the validated values,
-- returns `400` with a structured `validation_error` response if the payload is invalid.
+This state is local to one process: it is lost on restart and is not shared across serverless instances or replicas. Therefore refresh rotation/reuse detection and logout revocation are reliable only when requests for a session reach the same live process. A multi-instance production deployment should replace these stores with an atomic shared durable implementation (for example, Redis with a compare-and-set/Lua rotation operation) before relying on cross-instance revocation guarantees.
 
-The auth routes define explicit schemas for login, register, and refresh in [src/routes/auth.routes.ts](src/routes/auth.routes.ts). Those schemas enforce:
+## Related implementation
 
-- email format and size,
-- password minimum length,
-- required fields for registration,
-- strict rejection of unknown keys.
-
-## 3. Authentication middleware attaches the caller identity
-
-For routes that require a signed-in user, the request passes through [src/middleware/authorization.ts](src/middleware/authorization.ts).
-
-The middleware chain is:
-
-1. `requireAuth`
-2. optionally `requireRole` or `requirePermission`
-
-`requireAuth`:
-
-- reads the `Authorization: Bearer <token>` header,
-- verifies the JWT using the centralized settings from [src/auth/jwtConfig.ts](src/auth/jwtConfig.ts),
-- rejects malformed, expired, or tampered tokens with `401`,
-- attaches a normalized user object to `req.user` when validation succeeds.
-
-This is the key handoff point between “who is calling?” and “what are they allowed to do?”
-
-## 4. Authorization checks the user’s permissions
-
-After authentication succeeds, a protected route may run `requirePermission` from [src/middleware/authorization.ts](src/middleware/authorization.ts).
-
-That middleware:
-
-- reads the authenticated user from `req.user`,
-- checks the permission matrix from [src/lib/authorization.ts](src/lib/authorization.ts),
-- returns `403` when the caller lacks access,
-- allows the handoff to the controller when the permission is granted.
-
-For routes such as contracts, the owner lookup is resolved from the database before the permission check is finalized.
-
-## 5. The handler delegates to the auth service
-
-The route handler itself is intentionally thin. It delegates the meaningful work to [src/services/auth.service.ts](src/services/auth.service.ts).
-
-That service handles four core operations:
-
-- `register`: creates a user, hashes the password, issues tokens, and stores the refresh token hash.
-- `login`: verifies the submitted password against the stored hash, issues tokens, and stores the new refresh token hash.
-- `refresh`: verifies the refresh JWT, checks the hash against the database, rotates the token, and issues a new pair.
-- `logout`: clears the stored refresh token hash for the current user.
-
-### Security behavior in the service
-
-The auth service:
-
-- uses `scrypt` for password hashing,
-- uses `timingSafeEqual` for password comparison,
-- stores only a SHA-256 hash of the refresh token,
-- signs access tokens with the same algorithm that the middleware verifies.
-
-## 6. Persistence happens in SQLite
-
-The request eventually reaches the persistence layer through [src/db/database.ts](src/db/database.ts).
-
-The database is opened once per process and schema migrations are applied by [src/db/migrations.ts](src/db/migrations.ts). The auth-related columns are added to the `users` table so the service can persist:
-
-- `password_hash`
-- `refresh_token_hash`
-
-That means the end-to-end lifecycle is:
-
-1. request arrives,
-2. validation runs,
-3. auth middleware identifies the caller,
-4. the handler delegates to the auth service,
-5. the service reads or writes the `users` table,
-6. the response is returned to the client.
-
-## 7. Request examples
-
-### Login flow
-
-`POST /auth/login`
-
-- body validation runs first,
-- the route calls `AuthService.login`,
-- the service checks the stored password hash,
-- a new access/refresh token pair is issued,
-- the refresh token hash is written to SQLite.
-
-### Protected resource flow
-
-`GET /api/v1/contracts`
-
-- validation checks the query string,
-- `requireAuth` verifies the bearer JWT,
-- `requirePermission` checks the role and ownership rules,
-- the controller/service reads contract data from the repository,
-- the repository reads from SQLite and returns the payload.
-
-## Summary
-
-The current auth lifecycle is a straight pipeline:
-
-- router → validation → auth/authorization middleware → handler/service → persistence → response.
-
-That sequence is implemented across the following files:
-
-- [src/routes/auth.routes.ts](src/routes/auth.routes.ts)
-- [src/middleware/validate.middleware.ts](src/middleware/validate.middleware.ts)
-- [src/middleware/authorization.ts](src/middleware/authorization.ts)
-- [src/services/auth.service.ts](src/services/auth.service.ts)
-- [src/db/database.ts](src/db/database.ts)
-- [src/db/migrations.ts](src/db/migrations.ts)
+- `src/auth/challenge.ts` builds, validates, and consumes wallet-signature challenges.
+- `src/auth/jwt.ts` issues and verifies HS256 access JWTs.
+- `src/auth/revocation.ts` contains the access-token revocation list and hashed refresh-family store.
+- `src/auth/middleware.ts` checks access-token and family revocation.
+- `src/app.ts` mounts the public challenge, token, refresh, and logout endpoints.
