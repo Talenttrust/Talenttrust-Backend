@@ -3,14 +3,20 @@
  *
  * The API spec includes deployment-dependent values from src/config.ts.
  * Use the config defaults so the committed documentation is reproducible
- * regardless of the developer's STELLAR_* or TX_CACHE_MAX settings.
+ * regardless of the developer's STELLAR_*, TX_CACHE_MAX, or wallet TTL settings.
  *
  * Run in a fresh Node process (npm run openapi:export).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const SPEC_CONFIG_ENV = ['STELLAR_NETWORK', 'ESCROW_CONTRACT_ID', 'TX_CACHE_MAX'] as const;
+const SPEC_CONFIG_ENV = [
+  'STELLAR_NETWORK',
+  'ESCROW_CONTRACT_ID',
+  'TX_CACHE_MAX',
+  'WALLET_TOKEN_TTL_SECONDS',
+  'WALLET_REFRESH_TTL_SECONDS',
+] as const;
 
 export function generateOpenApiJson(): string {
   const original = SPEC_CONFIG_ENV.map((name) => process.env[name]);

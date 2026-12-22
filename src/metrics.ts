@@ -56,6 +56,13 @@ export class Gauge {
     const key = canonicalKey(this.labelNames, labels);
     this.entries.set(key, { labels: { ...labels }, value });
   }
+  reset(labels?: LabelSet): void {
+    if (labels === undefined) {
+      this.entries.clear();
+      return;
+    }
+    this.entries.delete(canonicalKey(this.labelNames, labels));
+  }
   all(): { labels: LabelSet; value: number }[] {
     return [...this.entries.values()];
   }
@@ -145,4 +152,13 @@ function valueToString(value: number): string {
 
 export function createRegistry(): Registry {
   return new Registry();
+}
+
+/** Counter for rate-limit store failures whose requests were allowed through (fail-open). */
+export function createRateLimitStoreErrorsCounter(registry: Registry): Counter {
+  return registry.counter(
+    'rate_limit_store_errors_total',
+    'Total number of rate-limit store failures (requests failed open)',
+    ['policy'],
+  );
 }

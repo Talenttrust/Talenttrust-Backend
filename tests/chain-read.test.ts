@@ -43,7 +43,7 @@ describe('on-chain read-through routes', () => {
 
   it('reads contracts and reputation through the injected client', async () => {
     const rpc = client();
-    const app = createApp(new EscrowStore(), rpc);
+    const app = createApp({ store: new EscrowStore(), chainReadClient: rpc });
     const contractResponse = await request(app).get('/api/v1/chain/contracts/9007199254740993').expect(200);
     expect(contractResponse.body.totalAmount).toBe('9007199254740993');
     expect(contractResponse.body.source).toBe('chain');
@@ -52,26 +52,26 @@ describe('on-chain read-through routes', () => {
   });
 
   it.each(['0', '-1', 'abc', '18446744073709551616'])('rejects invalid chain id %s', async (id) => {
-    await request(createApp(new EscrowStore(), client())).get(`/api/v1/chain/contracts/${id}`).expect(400);
+    await request(createApp({ store: new EscrowStore(), chainReadClient: client() })).get(`/api/v1/chain/contracts/${id}`).expect(400);
   });
 
   it('rejects invalid Stellar addresses', async () => {
-    await request(createApp(new EscrowStore(), client())).get('/api/v1/chain/reputation/not-an-address').expect(400);
+    await request(createApp({ store: new EscrowStore(), chainReadClient: client() })).get('/api/v1/chain/reputation/not-an-address').expect(400);
   });
 
   it('maps not-found, contract, and transport errors to sanitized responses', async () => {
     const notFound = client();
     notFound.getContract.mockRejectedValue(new ChainReadError('not_found'));
-    await request(createApp(new EscrowStore(), notFound)).get('/api/v1/chain/contracts/1').expect(404);
+    await request(createApp({ store: new EscrowStore(), chainReadClient: notFound })).get('/api/v1/chain/contracts/1').expect(404);
 
     const contractFailure = client();
     contractFailure.getContract.mockRejectedValue(new ChainReadError('contract', { name: 'ContractError', code: 77 }));
-    const bad = await request(createApp(new EscrowStore(), contractFailure)).get('/api/v1/chain/contracts/1').expect(502);
+    const bad = await request(createApp({ store: new EscrowStore(), chainReadClient: contractFailure })).get('/api/v1/chain/contracts/1').expect(502);
     expect(bad.body).toMatchObject({ error: 'chain_error', message: 'On-chain read failed', contractError: { name: 'ContractError', code: 77 } });
 
     const unavailable = client();
     unavailable.getContract.mockRejectedValue(new ChainReadError('unavailable'));
-    const down = await request(createApp(new EscrowStore(), unavailable)).get('/api/v1/chain/contracts/1').expect(503);
+    const down = await request(createApp({ store: new EscrowStore(), chainReadClient: unavailable })).get('/api/v1/chain/contracts/1').expect(503);
     expect(down.headers['retry-after']).toBe('1');
     expect(JSON.stringify(down.body)).not.toContain('soroban-testnet');
   });
@@ -79,7 +79,7 @@ describe('on-chain read-through routes', () => {
   it('single-flights identical reads and expires them at the configured TTL', async () => {
     process.env.CHAIN_READ_TTL_MS = '20';
     const rpc = client();
-    const app = createApp(new EscrowStore(), rpc);
+    const app = createApp({ store: new EscrowStore(), chainReadClient: rpc });
     await Promise.all([
       request(app).get('/api/v1/chain/contracts/1'),
       request(app).get('/api/v1/chain/contracts/1'),
@@ -93,7 +93,7 @@ describe('on-chain read-through routes', () => {
 
   it('bounds repeated chain reads per client', async () => {
     const rpc = client();
-    const app = createApp(new EscrowStore(), rpc);
+    const app = createApp({ store: new EscrowStore(), chainReadClient: rpc });
     for (let index = 0; index < 60; index += 1) {
       await request(app).get(`/api/v1/chain/contracts/${index + 1}`).expect(200);
     }

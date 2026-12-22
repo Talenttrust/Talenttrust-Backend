@@ -1,5 +1,8 @@
+
+import { StrKey } from '@stellar/stellar-sdk';
 import { HttpError } from './amount-error';
 import { AuditStore, type AuditAction, type AuditContext } from './audit';
+import { config, envInt } from './config';
 import { StoreEventEmitter } from './events';
 import { type AllowedAction } from './stateMachine';
 import { cancel, create, deleteContract, deposit, edit, extendDeadline, get, getAllowedActions, getRevisions, linkEscrow, release, seed, sweepExpired } from './store/contracts';
@@ -18,6 +21,35 @@ export { LIST_STATUSES } from './store/listing';
 export type { ContractStatus, SortSpec, Cursor, QueryFilters, TemplateMode, TemplateMilestone, Template, InternalTemplate, Milestone, Dispute, DriftItem, ChainInfo, EscrowContract, ContractRevision, StatementRow, RatingHistogram, ReputationSort, Reputation, ReputationPage, ReputationRecord, ReviewRole, Review, DisputeStatusFilter, DisputeSort, DisputeView, DisputeQueue, InternalContract, Clock, MutationRecorder, StoreInternalState } from './store/types';
 export { HttpError } from './amount-error';
 
+export interface TemplateListResult {
+  data: Template[];
+  page: { limit: number; nextCursor: string | null; hasMore: boolean };
+}
+
+const DEFAULT_TEMPLATE_LIMIT = 20;
+const MAX_TEMPLATE_LIMIT = 100;
+
+const encodeTemplateCursor = (id: number): string =>
+  Buffer.from(JSON.stringify({ id }), 'utf8').toString('base64url');
+
+const decodeTemplateCursor = (cursor: string): number => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  const { id } = parsed as { id?: unknown };
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  return id;
+};
+
+
 /**
  * EscrowStore facade (issue #1785).
  *
@@ -29,6 +61,7 @@ export { HttpError } from './amount-error';
  * unchanged, and the snapshot format is untouched.
  */
 export class EscrowStore {
+  private contractsByEscrowId = new Map<string, number>();
   readonly events: StoreEventEmitter;
   audit: AuditStore;
   private readonly ctx: StoreContext;
@@ -147,6 +180,9 @@ export class EscrowStore {
       self[method] = (...args: unknown[]) => {
         const contractId = method === 'create' ? undefined : (args[0] as number);
         const before = contractId === undefined ? undefined : ctx.auditState(contractId);
+        const beforeVersion = contractId === undefined ? undefined : this.contracts.get(contractId)?.version;
+        const beforeInternal = action === 'withdraw' && contractId !== undefined ? this.contracts.get(contractId) : undefined;
+        const beforePublic = beforeInternal ? publicContract(toPublic(beforeInternal)) : undefined;
         let result: unknown;
         try {
           result = original(...args);
@@ -158,10 +194,25 @@ export class EscrowStore {
         const affectedId = contractId ?? (result as { id: number }).id;
         ctx.recordAudit(action as AuditAction, affectedId, before, args);
         ctx.emitEvent(action, affectedId, args, result);
+        // Skip audit entry for no-op edits where no contract fields changed (version unchanged).
+        const isNoopEdit =
+          action === 'edit' &&
+          beforeVersion !== undefined &&
+          this.contracts.get(affectedId)?.version === beforeVersion;
+        if (!isNoopEdit) {
+          this.recordAudit(action as AuditAction, affectedId, before, args);
+        }
+        this.emitEvent(action, affectedId, args, result, beforePublic);
         return result;
       };
     }
   }
+
+  private emitEvent(action: string, contractId: number, args: unknown[], result: unknown, beforePublic?: EscrowContract) {
+    if (action === 'withdraw') {
+      if (beforePublic) this.events.emit('contract.withdrawn', { contract: beforePublic });
+      return;
+    }
 
   /**
    * Run `fn` with the given actor/request id attached to any audit entries it
@@ -169,6 +220,17 @@ export class EscrowStore {
    */
   withAuditContext<T>(ctx: AuditContext, fn: () => T): T {
       return withAuditContext(this.ctx, ctx, fn);
+    } else if (action === 'expire') {
+      details = { expiredAt: c!.expiredAt, refundableAmountUnits: (c!.refundableAmount ?? 0n).toString() };
+    // 'withdraw' leaves details empty — no sensitive contract data.
+    // Expiry is triggered by reads/sweeps, never attributed to the caller.
+      ctx: {
+        ...ctx,
+        actor:
+          action === 'expire'
+            ? undefined
+            : (ctx.actor ?? (action === 'dispute' ? c?.dispute?.raisedBy : undefined)),
+      },
   }
 
   /** Install a callback invoked once per mutation with its action and result (`ok` or error code). */
@@ -178,6 +240,9 @@ export class EscrowStore {
 
   currentTime(): string {
       return currentTime(this.ctx);
+      const before = this.auditState(c.id);
+      this.recordAudit('expire', c.id, before, []);
+      this.events.emit('contract.expired', { contract: publicContract(toPublic(c)) });
   }
 
   list(filter: { status?: string; party?: string; linked?: boolean } = {}): EscrowContract[] {
@@ -197,6 +262,18 @@ export class EscrowStore {
       return get(this.ctx, id);
   }
 
+  /** O(1) lookup of a linked contract by its on-chain escrow id. */
+  findByEscrowId(escrowId: string): EscrowContract | undefined {
+    const id = this.contractsByEscrowId.get(escrowId);
+    if (id === undefined) return undefined;
+    const c = this.contracts.get(id);
+    if (!c || c.chain?.escrowId !== escrowId) {
+      this.contractsByEscrowId.delete(escrowId);
+      return undefined;
+    }
+    return toPublic(this.expireIfDue(c));
+  }
+
   create(input: {
     title?: unknown;
     client?: unknown;
@@ -208,6 +285,16 @@ export class EscrowStore {
     budget?: unknown;
   }): EscrowContract {
       return create(this.ctx, input);
+    if (typeof client !== 'string' || !StrKey.isValidEd25519PublicKey(client)) {
+      throw new HttpError(400, 'invalid_address', 'client must be a valid Stellar G... public key');
+    }
+    if (typeof freelancer !== 'string' || !StrKey.isValidEd25519PublicKey(freelancer)) {
+      throw new HttpError(400, 'invalid_address', 'freelancer must be a valid Stellar G... public key');
+    if (input.token !== undefined && input.token !== '') {
+      if (typeof input.token !== 'string' || (input.token !== 'XLM' && !StrKey.isValidContract(input.token))) {
+        throw new HttpError(400, 'invalid_address', 'token must be XLM or a valid Stellar C... contract id');
+      }
+    }
   }
 
   edit(
@@ -215,6 +302,10 @@ export class EscrowStore {
     input: { client?: unknown; title?: unknown; milestones?: unknown },
   ): EscrowContract {
       return edit(this.ctx, id, input);
+    if (changes.length === 0) {
+      return toPublic(c);
+    }
+
   }
 
   getRevisions(id: number): ContractRevision[] {
@@ -223,6 +314,9 @@ export class EscrowStore {
 
   delete(id: number, clientRaw: unknown): void {
       deleteContract(this.ctx, id, clientRaw);
+    if (c.chain?.escrowId) {
+      this.contractsByEscrowId.delete(c.chain.escrowId);
+    }
   }
 
   /** Allowed actions for contract `id` per the shared state machine (`as` only affects the dispute party check). */
@@ -286,8 +380,18 @@ export class EscrowStore {
     id: number,
     escrowIdRaw: unknown,
     chainReader: import('./chain').ChainReader,
+    caller?: string,
   ): Promise<EscrowContract> {
       return linkEscrow(this.ctx, id, escrowIdRaw, chainReader);
+    this.requireClient(c, caller, 'link escrow');
+    const existingId = this.contractsByEscrowId.get(escrowId);
+    if (existingId !== undefined && existingId !== id && this.contracts.has(existingId)) {
+      throw new HttpError(
+        409,
+        'chain_escrow_taken',
+        `On-chain escrow ${escrowId} is already linked to contract ${existingId}`,
+      );
+    this.contractsByEscrowId.set(escrowId, c.id);
   }
 
   async checkParity(
@@ -303,9 +407,41 @@ export class EscrowStore {
   }
 
   /**
+   * Check parity for a single linked contract and emit `contract.drift_detected`
+   * when drift is found. Shared by `reconcileParity` and event-driven parity checks.
+   */
+  async checkParityAndEmitDrift(
+    id: number,
+    chainReader: import('./chain').ChainReader,
+  ): Promise<{
+    status: 'in_sync' | 'drift';
+    drift: DriftItem[];
+    checkedAt: string;
+    latestLedger: number;
+  }> {
+    const parity = await this.checkParity(id, chainReader);
+    if (parity.status === 'drift') {
+      const c = this.contracts.get(id);
+      if (c) {
+        this.events.emit('contract.drift_detected', {
+          contractId: c.id,
+          escrowId: c.chain?.escrowId,
+          drift: parity.drift,
+          checkedAt: parity.checkedAt,
+          latestLedger: parity.latestLedger,
+          contract: publicContract(toPublic(c)),
+        });
+      }
+    }
+    return parity;
+  }
+
+  /**
    * Reconcile parity for all linked contracts with bounded concurrency and a
-   * time budget. A chain failure for one contract is recorded and does not
-   * abort the run. Emits `contract.drift_detected` for each drifted contract.
+   * time budget. Least recently verified contracts are checked first so
+   * consecutive budget-limited runs cover the whole set. A chain failure for
+   * one contract is recorded and does not abort the run. Emits
+   * `contract.drift_detected` for each drifted contract.
    */
   async reconcileParity(
     chainReader: import('./chain').ChainReader,
@@ -315,10 +451,28 @@ export class EscrowStore {
     inSync: number;
     drifted: number;
     unreachable: number;
+    skipped: number;
     driftedContractIds: number[];
     timedOut: boolean;
   }> {
       return reconcileParity(this.ctx, chainReader, options);
+    const lastVerifiedMs = (c: InternalContract): number => {
+      const raw = c.chain?.lastVerifiedAt;
+      if (!raw) return Number.NEGATIVE_INFINITY;
+      const ms = Date.parse(raw);
+      return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
+    };
+      .sort((a, b) => {
+        const aVerified = lastVerifiedMs(a);
+        const bVerified = lastVerifiedMs(b);
+        if (aVerified !== bVerified) return aVerified < bVerified ? -1 : 1;
+        return a.id - b.id;
+      });
+          this.checkParityAndEmitDrift(c.id, chainReader),
+        if (cursor >= linked.length) return;
+    const skipped = linked.length - cursor;
+    if (skipped > 0) timedOut = true;
+      skipped,
   }
 
   getReputation(address: string): Reputation {
@@ -355,8 +509,23 @@ export class EscrowStore {
       return getDispute(this.ctx, contractId, now, slaHours);
   }
 
-  listTemplates(filter: { owner?: string } = {}): Template[] {
       return listTemplates(this.ctx, filter);
+  listTemplates(filter: { owner?: string; limit?: number; cursor?: string } = {}): TemplateListResult {
+    const limit = filter.limit ?? DEFAULT_TEMPLATE_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TEMPLATE_LIMIT) {
+      throw new HttpError(400, 'invalid_limit', `limit must be an integer between 1 and ${MAX_TEMPLATE_LIMIT}`);
+    }
+    const afterId = filter.cursor !== undefined ? decodeTemplateCursor(filter.cursor) : undefined;
+    const matching = [...this.templates.values()]
+      .filter((t) => (!filter.owner || t.owner === filter.owner) && (afterId === undefined || t.id > afterId))
+      .sort((a, b) => a.id - b.id);
+    const hasMore = matching.length > limit;
+    const slice = hasMore ? matching.slice(0, limit) : matching;
+    const nextCursor = hasMore && slice.length > 0 ? encodeTemplateCursor(slice[slice.length - 1].id) : null;
+    return {
+      data: slice.map(toPublicTemplate),
+      page: { limit, nextCursor, hasMore },
+    };
   }
 
   getTemplate(id: number): Template {
@@ -365,6 +534,17 @@ export class EscrowStore {
 
   createTemplate(input: { owner?: unknown; name?: unknown; description?: unknown; mode?: unknown; milestones?: unknown }): Template {
       return createTemplate(this.ctx, input);
+    if (typeof owner !== 'string' || !StrKey.isValidEd25519PublicKey(owner)) {
+      throw new HttpError(400, 'invalid_address', 'owner must be a valid Stellar G... public key');
+    }
+    const maxTemplates = envInt('MAX_TEMPLATES_PER_OWNER', { default: 100 });
+    let ownerCount = 0;
+    for (const existing of this.templates.values()) {
+      if (existing.owner === owner) ownerCount += 1;
+    }
+    if (ownerCount >= maxTemplates) {
+      throw new HttpError(409, 'template_limit_reached', `Owner cannot have more than ${maxTemplates} templates`);
+    }
   }
 
   /** Owner-only; bumps `version`. Contracts already created keep their copied milestones. */
@@ -407,11 +587,27 @@ export class EscrowStore {
   /** Replace all internal state from a validated snapshot. */
   importState(state: StoreInternalState): void {
       importState(this.ctx, state);
+    this.contractsByEscrowId = new Map();
+    for (const c of state.contracts) {
+      if (c.chain?.escrowId) this.contractsByEscrowId.set(c.chain.escrowId, c.id);
+    }
   }
 
   /** Seed a few demo engagements so the API is explorable out of the box. */
   seed(): this {
+    const demoClientA = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 1));
+    const demoFreelancerA = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 2));
+    const demoClientB = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 3));
+    const demoFreelancerB = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 4));
+    const demoToken = StrKey.encodeContract(Buffer.alloc(32, 5));
+
       seed(this.ctx);
       return this;
+      client: demoClientA,
+      freelancer: demoFreelancerA,
+      token: demoToken,
+      client: demoClientB,
+      freelancer: demoFreelancerB,
+      token: demoToken,
   }
 }
