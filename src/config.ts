@@ -115,5 +115,23 @@ export const config = {
   auditMaxEntries: envInt('AUDIT_MAX_ENTRIES', { default: 100_000 }),
 };
 
-export const explorerUrl = (id: string = config.contractId) =>
-  `https://stellar.expert/explorer/${config.network}/contract/${id}`;
+/** Map a STELLAR_NETWORK value to its stellar.expert explorer segment (null when unsupported). */
+export function explorerNetworkSegment(network: string = config.network): string | null {
+  switch (network.toLowerCase()) {
+    case 'testnet':
+      return 'testnet';
+    case 'mainnet':
+    case 'public':
+      return 'public';
+    case 'futurenet':
+      return 'futurenet';
+    default:
+      return null;
+  }
+}
+
+export const explorerUrl = (id: string = config.contractId): string | null => {
+  const segment = explorerNetworkSegment();
+  if (!segment) return null;
+  return `https://stellar.expert/explorer/${segment}/contract/${id}`;
+};

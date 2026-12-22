@@ -201,7 +201,7 @@ const spec = {
     description:
       'Milestone-based escrow API for freelancers and clients. State mirrors the TalentTrust ' +
       `Soroban escrow contract on Stellar ${config.network} (${config.contractId}). ` +
-      `Explorer: ${explorerUrl()}. Data is held in memory and resets on redeploy.\n\n` +
+      `Explorer: ${explorerUrl() ?? 'unavailable for this network'}. Data is held in memory and resets on redeploy.\n\n` +
       '**Response compression**: The API compresses JSON responses ≥ 1 KB with gzip or Brotli ' +
       'when the client sends an `Accept-Encoding` header. A `Vary: Accept-Encoding` header is ' +
       'included on compressed responses.\n\n' +
@@ -917,7 +917,7 @@ const spec = {
             network: { type: 'string' },
             rpcUrl: { type: 'string' },
             contractId: { type: 'string' },
-            explorer: { type: 'string' },
+            explorer: { type: 'string', nullable: true },
             paused: { type: 'boolean' },
             pauseSource: { type: 'string', enum: ['chain', 'env', 'none'] },
             onChain: { $ref: '#/components/schemas/OnChainStatus' },
@@ -2308,7 +2308,7 @@ const spec = {
           website: { type: 'string' },
           chain: {
             type: 'object',
-            properties: { network: { type: 'string' }, contractId: { type: 'string' }, explorer: { type: 'string' } },
+            properties: { network: { type: 'string' }, contractId: { type: 'string' }, explorer: { type: 'string', nullable: true } },
           },
           endpoints: { type: 'array', items: { type: 'string' } },
         },
@@ -2892,7 +2892,7 @@ export const docsHtml = `<!doctype html>
     <a href="/">Endpoints (JSON)</a>
     <a href="/openapi.json">openapi.json</a>
     <a href="${config.frontendUrl}">Website</a>
-    <a href="${explorerUrl()}">Escrow contract on stellar.expert</a>
+    ${explorerUrl() ? `<a href="${explorerUrl()}">Escrow contract on stellar.expert</a>` : ''}
   </div>
   <div id="swagger-ui"></div>
   <script src="${SWAGGER_JS}" integrity="${SWAGGER_JS_SRI}" crossorigin="anonymous"></script>
