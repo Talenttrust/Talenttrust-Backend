@@ -2042,7 +2042,21 @@ const spec = {
               releasedAmountUnits: { type: 'string' },
             },
           },
-          details: { type: 'object' },
+          details: {
+            type: 'object',
+            description:
+              'Action-specific details. Only string, number and boolean values are exposed, plus ' +
+              '`changedFields` (an array of field names) for `edit` entries; other non-primitive ' +
+              'values (e.g. dispute reasons) are omitted.',
+            properties: {
+              changedFields: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Names of the contract fields changed by an `edit` entry (field names only, never values)',
+              },
+              revision: { type: 'integer', description: 'Contract revision produced by an `edit` entry' },
+            },
+          },
           prevHash: { type: 'string' },
           hash: { type: 'string' },
         },
