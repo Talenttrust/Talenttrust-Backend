@@ -2978,7 +2978,7 @@
           "Auth"
         ],
         "summary": "Exchange a signed challenge for a bearer token",
-        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.",
+        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Accepts a raw signature over the challenge UTF-8 bytes or a SEP-53 signed-message signature (SHA-256(\"Stellar Signed Message:\\n\" + challenge)). Supply `signatureScheme` to restrict verification to one scheme; otherwise both are tried and the response reports the matched scheme. Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5581,6 +5581,116 @@
             "bearerAuth": []
           }
         ]
+      }
+    },
+    "/api/v1/parties/{address}/stream": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Stream escrow events for one wallet",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Opens a Server-Sent Events stream for all existing and future contracts where the wallet is client or freelancer. When auth is enabled use a matching wallet token. A heartbeat is sent every 15 seconds. SSE_MAX_CONNECTIONS_PER_ADDRESS defaults to 5. Send `Last-Event-ID` to replay retained events; the per-process replay buffer holds up to 500 events.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stellar address"
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Resume after this event ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream; each message has an event type, event ID, and public JSON data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid wallet token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token belongs to another wallet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SSE connection limit reached or server is draining",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/contracts/{id}/stream": {
@@ -9592,7 +9702,7 @@
           },
           "challenge": {
             "type": "string",
-            "description": "Sign these exact UTF-8 bytes with the wallet key."
+            "description": "Sign these exact UTF-8 bytes (raw scheme) or sign SHA-256(\"Stellar Signed Message:\\n\" + challenge) per SEP-53."
           },
           "expiresAt": {
             "type": "string",
@@ -9616,12 +9726,26 @@
           },
           "signature": {
             "type": "string",
-            "description": "Base64 ed25519 signature over the challenge string."
+            "description": "Base64 ed25519 signature: raw bytes over the challenge string or a SEP-53 signed-message signature."
+          },
+          "signatureScheme": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "sep53"
+            ],
+            "description": "Optional. Restrict verification to `raw` (challenge bytes) or `sep53` (SHA-256 of \"Stellar Signed Message:\\n\" + challenge). When omitted both schemes are accepted."
           }
         }
       },
       "TokenResponse": {
         "type": "object",
+        "required": [
+          "token",
+          "tokenType",
+          "expiresAt",
+          "signatureScheme"
+        ],
         "properties": {
           "token": {
             "type": "string"
@@ -9635,6 +9759,14 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "signatureScheme": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "sep53"
+            ],
+            "description": "Signature scheme that verified the submitted challenge signature."
           }
         }
       },
