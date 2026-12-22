@@ -559,6 +559,29 @@ describe('webhook redelivery', () => {
     expect(() => manager.redeliver(other.subscription.id, deliveryId)).toThrow(expect.objectContaining({ status: 404, code: 'webhook_delivery_not_found' }));
   });
 
+  it('keeps pending deliveries when trimming terminal history', async () => {
+    let calls = 0;
+    const client = jest.fn(async () => ({ statusCode: ++calls === 1 ? 500 : 200 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => undefined,
+      maxHistory: 1,
+      queueRetriesOnly: true,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const id = created.subscription.id;
+    events.emit('contract.created', {});
+    await waitFor(() => manager.history(id)[0]?.status === 'pending');
+    const pendingId = manager.history(id)[0].id;
+    events.emit('contract.cancelled', {});
+    events.emit('contract.created', {});
+    await waitFor(() => client.mock.calls.length === 3);
+    const history = manager.history(id);
+    expect(history.map((d) => d.id)).toContain(pendingId);
+    expect(history.filter((d) => d.status !== 'pending')).toHaveLength(1);
+  });
+
   it('drops stored payloads together with trimmed history', async () => {
     const client = jest.fn(async () => ({ statusCode: 400 }));
     const events = new StoreEventEmitter();
