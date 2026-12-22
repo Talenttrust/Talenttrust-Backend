@@ -603,7 +603,7 @@ if (require.main === module) {
         process.exitCode = 1;
       });
   } else if (cmd === "status") {
-    getStatus().then(console.log);
+    void getStatus().then(console.log); // fire-and-forget CLI status print
   } else if (cmd === "auto-rollback" || cmd === "soak") {
     // Run the soak monitor against the current deployment on its own.
     monitorAndAutoRollback()

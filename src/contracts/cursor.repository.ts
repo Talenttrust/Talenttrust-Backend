@@ -60,7 +60,7 @@ export function decodeCursor(cursor: string): CursorPosition {
     typeof parsed !== 'object' ||
     parsed === null ||
     typeof (parsed as Record<string, unknown>)['createdAt'] !== 'string' ||
-    typeof (parsed as Record<string, unknown>)[id'] !== 'string'
+    typeof (parsed as Record<string, unknown>)['id'] !== 'string'
   ) {
     throw new Error('Invalid pagination cursor: missing required fields');
   }
@@ -268,5 +268,26 @@ export class InMemoryCursorRepository implements CursorRepository {
 
   async deleteCursor(sourceId: string): Promise<boolean> {
     return this.cursorsBySourceId.delete(sourceId);
+  }
+
+  // ── Checkpoint API ────────────────────────────────────────────────────────
+  // A secondary key scheme used by tests that organise cursors by
+  // (network, contract) rather than a composite sourceId string.
+  private readonly checkpoints = new Map<string, { network: string; contract: string; ledger: number; eventSequence: number }>();
+
+  private checkpointKey(network: string, contract: string): string {
+    return `${network}::${contract}`;
+  }
+
+  async getCheckpoint(network: string, contract: string): Promise<{ network: string; contract: string; ledger: number; eventSequence: number } | null> {
+    return this.checkpoints.get(this.checkpointKey(network, contract)) ?? null;
+  }
+
+  async updateCheckpoint(network: string, contract: string, ledger: number, eventSequence: number): Promise<void> {
+    this.checkpoints.set(this.checkpointKey(network, contract), { network, contract, ledger, eventSequence });
+  }
+
+  async listCheckpoints(): Promise<{ network: string; contract: string; ledger: number; eventSequence: number }[]> {
+    return Array.from(this.checkpoints.values());
   }
 }

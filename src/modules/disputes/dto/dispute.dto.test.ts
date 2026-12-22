@@ -19,7 +19,7 @@ describe('Dispute DTO mapping', () => {
         reason: 'Late delivery',
         raisedBy: 'user-456'
       });
-      // @ts-ignore
+      // @ts-expect-error -- intentionally passing wrong type to test runtime validation
       expect(result.extraField).toBeUndefined();
     });
 
@@ -91,7 +91,7 @@ describe('Dispute DTO mapping', () => {
         createdAt: '2023-01-01T00:00:00Z',
         updatedAt: '2023-01-02T00:00:00Z'
       });
-      // @ts-ignore
+      // @ts-expect-error -- intentionally passing wrong type to test runtime validation
       expect(result.internalSecret).toBeUndefined();
     });
 

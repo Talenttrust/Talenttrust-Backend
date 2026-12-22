@@ -69,7 +69,7 @@ describe('sortItems', () => {
   });
 
   it('should use default order (asc) when order is omitted', () => {
-    // @ts-ignore - testing default parameter
+    // @ts-expect-error -- testing default parameter behaviour with undefined
     const result = sortItems(testItems, 'value', undefined, allowedFields);
     expect(result[0].value).toBe(2.0);
     expect(result[2].value).toBe(5.0);

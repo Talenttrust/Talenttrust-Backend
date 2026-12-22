@@ -18,6 +18,7 @@ import { redactHeaders } from '../utils/redact';
 
 // Extend Express Request interface to include our logger
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace -- required by the Express module-augmentation pattern; there is no equivalent without namespaces
   namespace Express {
     interface Request {
       requestId?: string;

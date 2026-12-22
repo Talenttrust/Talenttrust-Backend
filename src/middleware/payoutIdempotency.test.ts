@@ -43,6 +43,7 @@ describe('Payout Idempotency Middleware', () => {
       setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      send: jest.fn(),
     };
     const next2 = jest.fn();
 
@@ -63,6 +64,7 @@ describe('Payout Idempotency Middleware', () => {
       setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      send: jest.fn(),
     };
     middleware(req2, res2, jest.fn());
 
@@ -82,6 +84,7 @@ describe('Payout Idempotency Middleware', () => {
       setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      send: jest.fn(),
       statusCode: 200,
     };
     const next2 = jest.fn();
@@ -100,6 +103,7 @@ describe('Payout Idempotency Middleware', () => {
       setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      send: jest.fn(),
     };
     const next2 = jest.fn();
 
@@ -132,6 +136,7 @@ describe('Payout Idempotency Middleware', () => {
       setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
+      send: jest.fn(),
       statusCode: 200,
     };
     const next2 = jest.fn();

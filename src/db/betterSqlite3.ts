@@ -7,6 +7,7 @@ interface DatabaseConstructor {
 
 let Database: DatabaseConstructor;
 
+// eslint-disable-next-line @typescript-eslint/no-namespace -- module-augmentation pattern required to match the BetterSqlite3 Database namespace shape
 namespace Database {
   export type Database = BetterSqlite3.Database;
 }
@@ -279,7 +280,7 @@ try {
     }
 
     prepare(sql: string) {
-      const self = this;
+      const self = this; // eslint-disable-line @typescript-eslint/no-this-alias -- mock class uses `self` capture to share `this` across nested closures where arrow functions would change semantics
       const upperSql = sql.trim().replace(/\s+/g, ' ').toUpperCase();
 
       return {

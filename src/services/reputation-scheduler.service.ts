@@ -107,9 +107,9 @@ export class ReputationSchedulerService {
       const start = Date.now();
       const check = () => {
         if (Date.now() - start >= intervalMs) {
-          handler();
+          void handler(); // fire-and-forget: scheduler tick is best-effort, errors logged inside handler
         } else {
-          this.timeoutHandle = Promise.resolve().then(check);
+          this.timeoutHandle = void Promise.resolve().then(check);
         }
       };
       check();
@@ -169,7 +169,7 @@ export class ReputationSchedulerService {
     if (newConfig.intervalMinutes && newConfig.intervalMinutes !== oldInterval && this.isRunning) {
       logger.info('Restarting scheduler with new interval');
       this.stop();
-      this.start();
+      void this.start(); // reconfigure mid-run; result intentionally not awaited
     }
   }
 

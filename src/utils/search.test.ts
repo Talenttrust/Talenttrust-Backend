@@ -45,7 +45,7 @@ describe('searchItems', () => {
       { id: 1, name: 'Apple', code: 123 },
       { id: 2, name: 'Banana', code: 456 },
     ];
-    // @ts-ignore
+    // @ts-expect-error -- intentionally passing wrong type to test runtime validation
     const result = searchItems(itemsWithNumbers, '123', ['code']);
     expect(result).toHaveLength(0);
   });
