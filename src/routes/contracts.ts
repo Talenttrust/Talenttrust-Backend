@@ -458,7 +458,7 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
         const contractId = id(req);
         const contract = store.get(contractId);
         const limit = parseLimit(req.query.limit);
-        const cursor = parseCursorParam(req.query.cursor, 'timeline');
+        const cursor = parseCursorParam(req.query.cursor, 'timeline', deps.cursorSecret);
         const after = cursor ? parseTimelinePosition(cursor.lastValue) : undefined;
         if (cursor && cursor.lastId !== contractId) {
           throw new HttpError(400, 'invalid_cursor', 'cursor does not match contract');
@@ -491,7 +491,7 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
               sort: 'timeline',
               lastValue: JSON.stringify({ at: last.at, source: last.source, id: last.id }),
               lastId: contractId,
-            })
+            }, deps.cursorSecret)
           : null;
 
         return { data, page: { limit, nextCursor, hasMore } };

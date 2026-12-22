@@ -368,6 +368,33 @@ describe('pagination cursor signing secret', () => {
     expect(tampered.body.error).toBe('invalid_cursor');
   });
 
+  it('uses the configured cursor secret for timeline pagination across apps', async () => {
+    delete process.env.CURSOR_SECRET;
+
+    const store = new EscrowStore();
+    const contract = store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+    store.deposit(contract.id, 100);
+
+    const app1 = createApp({ store, authSecret: 'shared-auth-secret-for-timeline-cursors' });
+    const app2 = createApp({ store, authSecret: 'shared-auth-secret-for-timeline-cursors' });
+    const app3 = createApp({ store, authSecret: 'different-auth-secret-for-timeline-cursors' });
+
+    const first = await request(app1).get(`/api/v1/contracts/${contract.id}/timeline?limit=1`);
+    expect(first.status).toBe(200);
+    const cursor = first.body.page.nextCursor as string;
+    expect(cursor).toBeTruthy();
+
+    const sharedSecretPage = await request(app2)
+      .get(`/api/v1/contracts/${contract.id}/timeline?limit=1&cursor=${encodeURIComponent(cursor)}`);
+    expect(sharedSecretPage.status).toBe(200);
+    expect(sharedSecretPage.body.data).toHaveLength(1);
+
+    const differentSecretPage = await request(app3)
+      .get(`/api/v1/contracts/${contract.id}/timeline?limit=1&cursor=${encodeURIComponent(cursor)}`);
+    expect(differentSecretPage.status).toBe(400);
+    expect(differentSecretPage.body.error).toBe('invalid_cursor');
+  });
+
   it('gives explicit CURSOR_SECRET precedence over AUTH_SECRET', async () => {
     const store = steppedStore();
     makeContracts(store, 10);
