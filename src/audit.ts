@@ -11,7 +11,8 @@ export type AuditAction =
   | 'rate'
   | 'edit'
   | 'extend_deadline'
-  | 'withdraw';
+  | 'withdraw'
+  | 'expire';
 
 export interface AuditState {
   status: string;

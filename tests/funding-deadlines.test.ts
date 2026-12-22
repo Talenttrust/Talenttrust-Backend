@@ -178,6 +178,109 @@ describe('funding deadlines and expiry', () => {
     });
   });
 
+  describe('expiry audit entries and contract.expired events', () => {
+    it('audits and emits contract.expired once per contract on the sweep', async () => {
+      process.env.CRON_SECRET = 'development-secret';
+      try {
+        const seen: any[] = [];
+        store.events.on((event) => {
+          if (event.eventType === 'contract.expired') seen.push(event);
+        });
+        const first = (await create({ client: 'sweep-client-1', freelancer: 'sweep-freelancer-1' })).body.id;
+        const second = (await create({ client: 'sweep-client-2', freelancer: 'sweep-freelancer-2' })).body.id;
+        now = START + 14 * DAY;
+
+        const firstRun = await request(app)
+          .post('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(firstRun.status).toBe(200);
+        expect(firstRun.body.expired).toEqual([first, second]);
+        expect(seen).toHaveLength(2);
+        expect(seen.map((event) => event.data.contract.id).sort()).toEqual([first, second].sort());
+        for (const event of seen) {
+          expect(event.data.contract.status).toBe('Expired');
+          expect(event.data.contract.expiredAt).toBe(new Date(now).toISOString());
+        }
+
+        const secondRun = await request(app)
+          .get('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(secondRun.body.expired).toEqual([]);
+        expect(seen).toHaveLength(2);
+
+        const history = await request(app).get(`/api/v1/contracts/${first}/history`).expect(200);
+        const expireEntry = history.body.data.find((entry: any) => entry.action === 'expire');
+        expect(expireEntry).toBeDefined();
+        expect(expireEntry.actor).toBeNull();
+        expect(expireEntry.before.status).toBe('Created');
+        expect(expireEntry.after.status).toBe('Expired');
+        expect(expireEntry.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '0',
+        });
+
+        const verify = await request(app).get('/api/v1/audit/verify').expect(200);
+        expect(verify.body.valid).toBe(true);
+      } finally {
+        delete process.env.CRON_SECRET;
+      }
+    });
+
+    it('lazy GET expiry emits once, records a null actor, and appears on the timeline', async () => {
+      process.env.CRON_SECRET = 'development-secret';
+      try {
+        const seen: any[] = [];
+        store.events.on((event) => {
+          if (event.eventType === 'contract.expired') seen.push(event);
+        });
+        const id = (await create({ client: 'partial-client', freelancer: 'partial-freelancer' })).body.id;
+        await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 40 });
+        now = START + 14 * DAY;
+
+        const expired = await request(app).get(`/api/v1/contracts/${id}`).expect(200);
+        expect(expired.body.status).toBe('Expired');
+        expect(seen).toHaveLength(1);
+        expect(seen[0].data.contract.id).toBe(id);
+        expect(seen[0].data.contract.refundableAmount).toBe(40);
+
+        // A second read does not emit again.
+        await request(app).get(`/api/v1/contracts/${id}`).expect(200);
+        expect(seen).toHaveLength(1);
+
+        const history = await request(app).get(`/api/v1/contracts/${id}/history`).expect(200);
+        const expireEntry = history.body.data.find((entry: any) => entry.action === 'expire');
+        expect(expireEntry).toBeDefined();
+        expect(expireEntry.actor).toBeNull();
+        expect(expireEntry.after.status).toBe('Expired');
+        expect(expireEntry.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '40',
+        });
+
+        const timeline = await request(app).get(`/api/v1/contracts/${id}/timeline`).expect(200);
+        const expireRecord = timeline.body.data.find((record: any) => record.type === 'expire');
+        expect(expireRecord).toBeDefined();
+        expect(expireRecord.source).toBe('api');
+        expect(expireRecord.payload.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '40',
+        });
+
+        // A later sweep does not repeat the event.
+        const sweep = await request(app)
+          .post('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(sweep.body.expired).toEqual([]);
+        expect(seen).toHaveLength(1);
+
+        const verify = await request(app).get('/api/v1/audit/verify').expect(200);
+        expect(verify.body.valid).toBe(true);
+      } finally {
+        delete process.env.CRON_SECRET;
+      }
+    });
+  });
+
   it('documents the new status and routes in OpenAPI', async () => {
     const spec = (await request(app).get('/openapi.json')).body;
     expect(spec.openapi).toBe('3.0.3');

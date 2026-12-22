@@ -94,6 +94,7 @@ const auditDetailFields: Record<AuditAction, readonly string[]> = {
   edit: ['revision'],
   extend_deadline: ['newDeadline'],
   withdraw: [],
+  expire: ['expiredAt', 'refundableAmountUnits'],
 };
 
 function safeFields(source: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {

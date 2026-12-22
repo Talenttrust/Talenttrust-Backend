@@ -649,13 +649,22 @@ export class EscrowStore {
     } else if (action === 'extend_deadline') {
       // args[2] is the new fundingDeadline ISO string
       details = { newDeadline: c!.fundingDeadline };
+    } else if (action === 'expire') {
+      details = { expiredAt: c!.expiredAt, refundableAmountUnits: (c!.refundableAmount ?? 0n).toString() };
     }
-    // 'withdraw' leaves details empty — no sensitive contract data
+    // 'withdraw' leaves details empty — no sensitive contract data.
+    // Expiry is triggered by reads/sweeps, never attributed to the caller.
     const ctx = this.auditContext ?? {};
     this.audit.append({
       contractId,
       action,
-      ctx: { ...ctx, actor: ctx.actor ?? (action === 'dispute' ? c?.dispute?.raisedBy : undefined) },
+      ctx: {
+        ...ctx,
+        actor:
+          action === 'expire'
+            ? undefined
+            : (ctx.actor ?? (action === 'dispute' ? c?.dispute?.raisedBy : undefined)),
+      },
       before: prev,
       after: after as AuditState,
       details,
@@ -692,6 +701,7 @@ export class EscrowStore {
   /** Lazily expire a still-unfunded contract whose funding deadline has passed; refunds partial funding. */
   private expireIfDue(c: InternalContract, now = this.now()): InternalContract {
     if (c.status === 'Created' && now.getTime() >= Date.parse(c.fundingDeadline)) {
+      const before = this.auditState(c.id);
       c.status = 'Expired';
       c.expiredAt = now.toISOString();
       const held = c.fundedAmount - c.releasedAmount;
@@ -699,6 +709,8 @@ export class EscrowStore {
       c.fundedAmount = c.releasedAmount;
       c.updatedAt = now.toISOString();
       c.version += 1;
+      this.recordAudit('expire', c.id, before, []);
+      this.events.emit('contract.expired', { contract: publicContract(toPublic(c)) });
     }
     return c;
   }
