@@ -136,6 +136,7 @@ Supported event types (`WEBHOOK_EVENT_TYPES` in `src/events.ts`):
 - `dispute.resolved`
 - `contract.cancelled`
 - `contract.withdrawn`
+- `contract.expired` — emitted once when an unfunded contract passes its funding deadline (by a lazy read or the expire-contracts cron sweep)
 - `reputation.issued`
 - `reputation.updated`
 - `contract.drift_detected`

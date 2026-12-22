@@ -9,6 +9,7 @@ export const WEBHOOK_EVENT_TYPES = [
   'dispute.resolved',
   'contract.cancelled',
   'contract.withdrawn',
+  'contract.expired',
   'reputation.issued',
   'reputation.updated',
   'contract.drift_detected',
