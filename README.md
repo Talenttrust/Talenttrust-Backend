@@ -336,8 +336,16 @@ npm ci
 npm run dev      # http://localhost:3001
 npm run lint     # type check
 npm test
+npm run test:coverage   # jest --coverage; enforces minimum coverage thresholds
 npm run build && npm start
 ```
+
+`npm test` runs fast and does not collect coverage. `npm run test:coverage`
+collects coverage for `src/**/*.ts` (excluding `src/index.ts` and type-only
+files) and writes the report to the git-ignored `coverage/` directory. The
+current global coverage is **91.32% statements, 82.03% branches, 94.97%
+functions and 92.68% lines**; `package.json` sets minimum thresholds just below
+these numbers (statements 91, branches 82, functions 94, lines 92).
 
 Configuration (all optional, see `.env.example`): `PORT`, `LOG_LEVEL` (debug|info|warn|error|silent, default info; silent in tests),
 `SEED_DEMO_DATA` (seeds demo contracts into the default store on startup; default `true`, set to `false` to start empty),
