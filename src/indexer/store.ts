@@ -277,6 +277,10 @@ export class InMemoryEventStore implements EventStore {
     this.cursor = cursor;
   }
 
+  clearCursor(): void {
+    this.cursor = null;
+  }
+
   append(events: IndexedEvent[]): IndexedEvent[] {
     let reindexFrom = this.events.length;
     const newlyAdded: IndexedEvent[] = [];

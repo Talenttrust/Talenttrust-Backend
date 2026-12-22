@@ -23,6 +23,7 @@
 
 import { createHmac, timingSafeEqual, randomBytes } from 'crypto';
 import { LRUCache } from 'lru-cache';
+import type { AuthStateStore } from './revocation';
 
 export const CHALLENGE_TTL_SECONDS = 300; // 5 minutes
 export const CHALLENGE_AUD = 'talenttrust-api';
@@ -93,6 +94,16 @@ export type ChallengeError =
   | 'challenge_expired' // exp < now
   | 'challenge_replayed'; // nonce already seen in this process
 
+export interface VerifyChallengeOptions {
+  /** Optional shared auth state store for replay protection. */
+  store?: Pick<AuthStateStore, 'markNonceUsed'>;
+  /**
+   * When true, atomically marks the nonce as used during verification so there
+   * is no race window between verification and consumption.
+   */
+  consume?: boolean;
+}
+
 /**
  * Verify a challenge string.
  *
@@ -102,20 +113,22 @@ export type ChallengeError =
  *  3. Decode and validate the payload structure.
  *  4. Check that payload.address matches the claimed address.
  *  5. Check expiry.
- *  6. Check replay (nonce not previously consumed).
+ *  6. Check (or atomically consume) replay protection.
  *
  * @param challenge - The raw challenge string from the client.
  * @param address   - The address the client claims to be.
  * @param secret    - AUTH_SECRET used for HMAC.
  * @param nowFn     - Injectable clock; defaults to Date.now.
+ * @param options   - Optional shared store and atomic consume flag.
  * @returns         - `{ ok: true, payload }` or `{ ok: false, error }`.
  */
-export function verifyChallenge(
+export async function verifyChallenge(
   challenge: string,
   address: string,
   secret: string,
   nowFn: () => number = Date.now,
-): { ok: true; payload: ChallengePayload } | { ok: false; error: ChallengeError } {
+  options?: VerifyChallengeOptions,
+): Promise<{ ok: true; payload: ChallengePayload } | { ok: false; error: ChallengeError }> {
   // 1. Parse format
   if (!challenge.startsWith(CHALLENGE_PREFIX)) {
     return { ok: false, error: 'invalid_challenge' };
@@ -169,13 +182,20 @@ export function verifyChallenge(
   }
 
   // 6. Check expiry
-  const nowSec = Math.floor(nowFn() / 1000);
+  const nowMs = nowFn();
+  const nowSec = Math.floor(nowMs / 1000);
   if (payload.exp < nowSec) {
     return { ok: false, error: 'challenge_expired' };
   }
 
-  // 7. Replay protection (within this process)
-  if (usedNonces.has(payload.nonce)) {
+  // 7. Replay protection
+  if (options?.consume) {
+    const remainingTtlMs = Math.max(1, (payload.exp + 1) * 1000 - nowMs);
+    const acquired = await consumeNonce(payload.nonce, remainingTtlMs, options.store);
+    if (!acquired) {
+      return { ok: false, error: 'challenge_replayed' };
+    }
+  } else if (!options?.store && usedNonces.has(payload.nonce)) {
     return { ok: false, error: 'challenge_replayed' };
   }
 
@@ -183,9 +203,20 @@ export function verifyChallenge(
 }
 
 /**
- * Mark a nonce as used. Call this after a challenge is successfully exchanged
- * for a token to prevent replay within this process instance.
+ * Atomically mark a nonce as used. Returns `true` if the nonce was unused and
+ * is now reserved, or `false` if it was already consumed.
  */
-export function consumeNonce(nonce: string): void {
-  usedNonces.set(nonce, true);
+export async function consumeNonce(
+  nonce: string,
+  ttlMs: number = CHALLENGE_TTL_SECONDS * 1000,
+  store?: Pick<AuthStateStore, 'markNonceUsed'>,
+): Promise<boolean> {
+  if (store) {
+    return store.markNonceUsed(nonce, ttlMs);
+  }
+  if (usedNonces.has(nonce)) {
+    return false;
+  }
+  usedNonces.set(nonce, true, { ttl: ttlMs });
+  return true;
 }

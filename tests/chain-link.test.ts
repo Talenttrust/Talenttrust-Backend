@@ -40,22 +40,22 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
   beforeEach(() => {
     store = new EscrowStore();
     fakeChain = new FakeChainReader();
-    app = createApp(store, fakeChain);
+    app = createApp({ store, chainReader: fakeChain });
   });
 
   describe('POST /api/v1/contracts/:id/link', () => {
     it('successfully links contract when parties, token, and milestones match', async () => {
       const created = store.create({
         title: 'Design audit',
-        client: 'GCLIENT11111111111111111111111111111111111111111111111111',
-        freelancer: 'GFREELANCER111111111111111111111111111111111111111111111',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHYQ22',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH2YSK',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 500 }, { amount: 1000 }],
       });
 
       fakeChain.escrows.set('101', {
-        client: 'GCLIENT11111111111111111111111111111111111111111111111111',
-        freelancer: 'GFREELANCER111111111111111111111111111111111111111111111',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHYQ22',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH2YSK',
         token: DEFAULT_TOKEN,
         totalAmount: '1500',
         fundedAmount: '0',
@@ -83,8 +83,8 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
     it('rejects missing or empty escrowId with 400', async () => {
       const created = store.create({
-        client: 'GCLIENT',
-        freelancer: 'GFREELANCER',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 100 }],
       });
@@ -104,8 +104,8 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
     it('returns 404 when on-chain contract does not exist', async () => {
       const created = store.create({
-        client: 'GCLIENT',
-        freelancer: 'GFREELANCER',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 100 }],
       });
@@ -121,14 +121,14 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
     it('returns 409 already_linked when contract is already linked', async () => {
       const created = store.create({
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 100 }],
       });
       fakeChain.escrows.set('1', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -152,12 +152,12 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
     });
 
     it('returns 409 chain_escrow_taken when same on-chain escrow is linked to another contract', async () => {
-      const c1 = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
-      const c2 = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c1 = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c2 = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
 
       fakeChain.escrows.set('SHARED_ESCROW', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -181,10 +181,10 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
     });
 
     it('returns 409 chain_mismatch for client mismatch', async () => {
-      const c = store.create({ client: 'API_CLIENT', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH4AL2', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
       fakeChain.escrows.set('E1', {
-        client: 'CHAIN_CLIENT',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH6IDK',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -199,17 +199,17 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(res.body.error).toBe('chain_mismatch');
       expect(res.body.mismatches).toContainEqual({
         field: 'client',
-        api: 'API_CLIENT',
-        chain: 'CHAIN_CLIENT',
+        api: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH4AL2',
+        chain: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH6IDK',
       });
       expect(store.get(c.id).chain).toBeUndefined();
     });
 
     it('returns 409 chain_mismatch for freelancer mismatch', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'API_FREELANCER', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIBUDU', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
       fakeChain.escrows.set('E2', {
-        client: 'GA',
-        freelancer: 'CHAIN_FREELANCER',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID4LE',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -224,22 +224,22 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(res.body.error).toBe('chain_mismatch');
       expect(res.body.mismatches).toContainEqual({
         field: 'freelancer',
-        api: 'API_FREELANCER',
-        chain: 'CHAIN_FREELANCER',
+        api: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIBUDU',
+        chain: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAID4LE',
       });
     });
 
     it('returns 409 chain_mismatch for token mismatch', async () => {
       const c = store.create({
-        client: 'GA',
-        freelancer: 'GB',
-        token: 'TOKEN_A',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
+        token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGJ2TQ',
         milestones: [{ amount: 100 }],
       });
       fakeChain.escrows.set('E3', {
-        client: 'GA',
-        freelancer: 'GB',
-        token: 'TOKEN_B',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
+        token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGLS3A',
         totalAmount: '100',
         fundedAmount: '0',
         releasedAmount: '0',
@@ -253,21 +253,21 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(res.body.error).toBe('chain_mismatch');
       expect(res.body.mismatches).toContainEqual({
         field: 'token',
-        api: 'TOKEN_A',
-        chain: 'TOKEN_B',
+        api: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGJ2TQ',
+        chain: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGLS3A',
       });
     });
 
     it('returns 409 chain_mismatch for milestone count mismatch', async () => {
       const c = store.create({
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 100 }, { amount: 200 }],
       });
       fakeChain.escrows.set('E4', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -289,14 +289,14 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
     it('returns 409 chain_mismatch for milestone amount mismatch', async () => {
       const c = store.create({
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 100 }, { amount: 200 }],
       });
       fakeChain.escrows.set('E5', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '350',
         fundedAmount: '0',
@@ -325,15 +325,15 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       const hugeChainAmount = '9007199254740994';
 
       const c = store.create({
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: hugeApiAmount }],
       });
 
       fakeChain.escrows.set('HUGE_DIFF', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: hugeChainAmount,
         fundedAmount: '0',
@@ -354,8 +354,8 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
       // Now with exact match above 2^53
       fakeChain.escrows.set('HUGE_MATCH', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: hugeApiAmount,
         fundedAmount: '0',
@@ -371,7 +371,7 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
     });
 
     it('returns 503 chain_unavailable when RPC errors and leaves record unchanged', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
       fakeChain.throwUnavailable = true;
 
       const res = await request(app).post(`/api/v1/contracts/${c.id}/link`).send({ escrowId: 'ANY' });
@@ -383,19 +383,19 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
   describe('GET /api/v1/contracts/:id/parity', () => {
     it('returns 409 not_linked when checking parity on unlinked contract', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
       const res = await request(app).get(`/api/v1/contracts/${c.id}/parity`);
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('not_linked');
     });
 
     it('returns in_sync when API and on-chain state perfectly match', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 500 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 500 }] });
       store.deposit(c.id, 500);
 
       fakeChain.escrows.set('P1', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '500',
         fundedAmount: '500',
@@ -416,12 +416,12 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
     });
 
     it('detects status drift (API Funded vs chain Created)', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 500 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 500 }] });
       store.deposit(c.id, 500); // status is now 'Funded' in API
 
       fakeChain.escrows.set('P2', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '500',
         fundedAmount: '500',
@@ -449,8 +449,8 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
 
     it('detects funding drift and per-milestone release drift', async () => {
       const c = store.create({
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         milestones: [{ amount: 200 }, { amount: 300 }],
       });
@@ -458,8 +458,8 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       store.release(c.id, 0); // API milestone 0 is released
 
       fakeChain.escrows.set('P3', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '500',
         fundedAmount: '0', // On chain 0 funded
@@ -496,10 +496,10 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
     });
 
     it('returns 503 chain_unavailable during parity check when RPC fails', async () => {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
       fakeChain.escrows.set('P4', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -516,16 +516,74 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
       expect(res.status).toBe(503);
       expect(res.body.error).toBe('chain_unavailable');
     });
+
+    it('leaves version and updatedAt unchanged while updating chain.lastVerifiedAt and chain.status, and preserves If-Match', async () => {
+      let now = new Date('2026-01-01T00:00:00.000Z');
+      const timedStore = new EscrowStore(() => now);
+      const timedApp = createApp(timedStore, fakeChain);
+
+      const c = timedStore.create({
+        client: 'GA',
+        freelancer: 'GB',
+        token: DEFAULT_TOKEN,
+        milestones: [{ amount: 500 }],
+      });
+      fakeChain.escrows.set('P_NO_BUMP', {
+        client: 'GA',
+        freelancer: 'GB',
+        token: DEFAULT_TOKEN,
+        totalAmount: '500',
+        fundedAmount: '0',
+        releasedAmount: '0',
+        status: 'Created',
+        milestones: [{ index: 0, amount: '500', released: false }],
+        reputationIssued: false,
+      });
+
+      const linked = await request(timedApp)
+        .post(`/api/v1/contracts/${c.id}/link`)
+        .send({ escrowId: 'P_NO_BUMP' })
+        .expect(200);
+      const beforeGet = await request(timedApp).get(`/api/v1/contracts/${c.id}`).expect(200);
+      const etagBefore = beforeGet.header.etag;
+      const versionBefore = linked.body.version;
+      const updatedAtBefore = linked.body.updatedAt;
+      const lastVerifiedBefore = linked.body.chain.lastVerifiedAt;
+
+      // Advance clock and introduce on-chain drift so chain.status and chain.lastVerifiedAt both change
+      now = new Date('2026-01-01T01:00:00.000Z');
+      fakeChain.escrows.get('P_NO_BUMP')!.status = 'Funded';
+
+      const parityRes = await request(timedApp).get(`/api/v1/contracts/${c.id}/parity`).expect(200);
+      expect(parityRes.body.status).toBe('drift');
+      expect(parityRes.body.checkedAt).toBe(now.toISOString());
+
+      const afterGet = await request(timedApp).get(`/api/v1/contracts/${c.id}`).expect(200);
+      expect(afterGet.body.version).toBe(versionBefore);
+      expect(afterGet.body.updatedAt).toBe(updatedAtBefore);
+      expect(afterGet.header.etag).toBe(etagBefore);
+      expect(afterGet.body.chain.status).toBe('drift');
+      expect(afterGet.body.chain.lastVerifiedAt).toBe(now.toISOString());
+      expect(afterGet.body.chain.lastVerifiedAt).not.toBe(lastVerifiedBefore);
+
+      // Deposit using the ETag taken before GET /parity succeeds
+      const depositRes = await request(timedApp)
+        .post(`/api/v1/contracts/${c.id}/deposit`)
+        .set('If-Match', etagBefore)
+        .send({ amount: 500 });
+      expect(depositRes.status).toBe(200);
+      expect(depositRes.body.version).toBe(versionBefore + 1);
+    });
   });
 
   describe('GET /api/v1/contracts?linked=true|false', () => {
     it('correctly filters contracts by linked on-chain state', async () => {
-      const c1 = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
-      const c2 = store.create({ client: 'GA', freelancer: 'GB', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c1 = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
+      const c2 = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: DEFAULT_TOKEN, milestones: [{ amount: 100 }] });
 
       fakeChain.escrows.set('L1', {
-        client: 'GA',
-        freelancer: 'GB',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
         token: DEFAULT_TOKEN,
         totalAmount: '100',
         fundedAmount: '0',
@@ -672,22 +730,22 @@ describe('EscrowStore.reconcileParity', () => {
     const fakeChain = new FakeChainReader();
     const token = DEFAULT_TOKEN;
 
-    const inSync = store.create({ client: 'GA', freelancer: 'GB', token, milestones: [{ amount: 100 }] });
-    const drifted = store.create({ client: 'GA', freelancer: 'GB', token, milestones: [{ amount: 100 }] });
-    const unreachable = store.create({ client: 'GA', freelancer: 'GB', token, milestones: [{ amount: 100 }] });
+    const inSync = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token, milestones: [{ amount: 100 }] });
+    const drifted = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token, milestones: [{ amount: 100 }] });
+    const unreachable = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token, milestones: [{ amount: 100 }] });
 
     fakeChain.escrows.set('R1', {
-      client: 'GA', freelancer: 'GB', token,
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
       totalAmount: '100', fundedAmount: '0', releasedAmount: '0', status: 'Created',
       milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
     });
     fakeChain.escrows.set('R2', {
-      client: 'GA', freelancer: 'GB', token,
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
       totalAmount: '100', fundedAmount: '0', releasedAmount: '0', status: 'Created',
       milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
     });
     fakeChain.escrows.set('R3', {
-      client: 'GA', freelancer: 'GB', token,
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
       totalAmount: '100', fundedAmount: '0', releasedAmount: '0', status: 'Created',
       milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
     });
@@ -698,7 +756,7 @@ describe('EscrowStore.reconcileParity', () => {
 
     // introduce drift and make one contract unreachable during reconciliation
     fakeChain.escrows.set('R2', {
-      client: 'GA', freelancer: 'GB', token,
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
       totalAmount: '100', fundedAmount: '100', releasedAmount: '0', status: 'Funded',
       milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
     });
@@ -713,6 +771,9 @@ describe('EscrowStore.reconcileParity', () => {
       if (evt.eventType === 'contract.drift_detected') driftEvents.push(evt);
     });
 
+    const inSyncBefore = store.get(inSync.id);
+    const driftedBefore = store.get(drifted.id);
+
     const result = await store.reconcileParity(fakeChain, { concurrency: 5, timeBudgetMs: 1000 });
     expect(result.checked).toBe(3);
     expect(result.inSync).toBe(1);
@@ -722,6 +783,13 @@ describe('EscrowStore.reconcileParity', () => {
     expect(result.timedOut).toBe(false);
     expect(driftEvents).toHaveLength(1);
     expect(driftEvents[0].data.contractId).toBe(drifted.id);
+
+    // reconcileParity must not bump version or updatedAt on checked contracts
+    expect(store.get(inSync.id).version).toBe(inSyncBefore.version);
+    expect(store.get(inSync.id).updatedAt).toBe(inSyncBefore.updatedAt);
+    expect(store.get(drifted.id).version).toBe(driftedBefore.version);
+    expect(store.get(drifted.id).updatedAt).toBe(driftedBefore.updatedAt);
+    expect(store.get(drifted.id).chain?.status).toBe('drift');
   });
 
   it('enforces concurrency and time budget options', async () => {
@@ -738,7 +806,7 @@ describe('EscrowStore.reconcileParity', () => {
         const c = store.list({ linked: true }).find((x) => x.chain?.escrowId === escrowId)?.chain;
         return {
           contract: {
-            client: 'GA', freelancer: 'GB', token,
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
             totalAmount: '100', fundedAmount: '0', releasedAmount: '0', status: 'Created',
             milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
           },
@@ -749,7 +817,7 @@ describe('EscrowStore.reconcileParity', () => {
     const reader = new SlowReader() as any;
     // seed 6 linked contracts
     for (let i = 1; i <= 6; i++) {
-      const c = store.create({ client: 'GA', freelancer: 'GB', token, milestones: [{ amount: 100 }] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token, milestones: [{ amount: 100 }] });
       (store as any).contracts.get(c.id).chain = {
         escrowId: `C${i}`, linkedAt: new Date().toISOString(), status: 'in_sync', drift: [], lastVerifiedAt: new Date().toISOString(),
       };
@@ -765,7 +833,7 @@ describe('EscrowStore.reconcileParity', () => {
         await new Promise((r) => setTimeout(r, 100));
         return {
           contract: {
-            client: 'GA', freelancer: 'GB', token,
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token,
             totalAmount: '100', fundedAmount: '0', releasedAmount: '0', status: 'Created',
             milestones: [{ index: 0, amount: '100', released: false }], reputationIssued: false,
           },
@@ -774,7 +842,7 @@ describe('EscrowStore.reconcileParity', () => {
       }
     }
     for (let i = 1; i <= 5; i++) {
-      const c = store2.create({ client: 'GA', freelancer: 'GB', token, milestones: [{ amount: 100 }] });
+      const c = store2.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token, milestones: [{ amount: 100 }] });
       (store2 as any).contracts.get(c.id).chain = {
         escrowId: `B${i}`, linkedAt: new Date().toISOString(), status: 'in_sync', drift: [], lastVerifiedAt: new Date().toISOString(),
       };
@@ -782,5 +850,40 @@ describe('EscrowStore.reconcileParity', () => {
     const timed = await store2.reconcileParity(new VerySlowReader() as any, { concurrency: 2, timeBudgetMs: 10 });
     expect(timed.checked).toBeLessThan(5);
     expect(timed.timedOut).toBe(true);
+  });
+
+  it('findByEscrowId looks up linked contracts in O(1) and stays in sync with link, delete, and importState', async () => {
+    const store = new EscrowStore();
+    const fakeChain = new FakeChainReader();
+    const c = store.create({
+      client: 'GA',
+      freelancer: 'GB',
+      token: DEFAULT_TOKEN,
+      milestones: [{ amount: 100 }],
+    });
+    fakeChain.escrows.set('ESCROW-42', {
+      client: 'GA',
+      freelancer: 'GB',
+      token: DEFAULT_TOKEN,
+      totalAmount: '100',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '100', released: false }],
+      reputationIssued: false,
+    });
+
+    expect(store.findByEscrowId('ESCROW-42')).toBeUndefined();
+    await store.linkEscrow(c.id, 'ESCROW-42', fakeChain);
+    expect(store.findByEscrowId('ESCROW-42')?.id).toBe(c.id);
+
+    // Snapshot round-trip rebuilds the index
+    const restored = new EscrowStore();
+    restored.importState(store.exportState());
+    expect(restored.findByEscrowId('ESCROW-42')?.id).toBe(c.id);
+
+    // Deleting a linked contract removes it from the index
+    store.delete(c.id, 'GA');
+    expect(store.findByEscrowId('ESCROW-42')).toBeUndefined();
   });
 });

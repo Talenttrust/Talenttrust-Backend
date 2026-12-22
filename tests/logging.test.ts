@@ -81,7 +81,7 @@ describe('structured request logging', () => {
 
     const bad = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GA', milestones: [1] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [1] })
       .set('x-request-id', 'badreq-0001');
     expect(bad.status).toBe(400);
     expect((bad.body as { requestId?: string }).requestId).toBe('badreq-0001');
@@ -163,5 +163,103 @@ describe('structured request logging', () => {
       'ip',
       'requestId',
     ]);
+  });
+});
+
+describe('createLogger LOG_LEVEL environment variable handling', () => {
+  const originalLogLevel = process.env.LOG_LEVEL;
+  const originalNodeEnv = process.env.NODE_ENV;
+
+  afterEach(() => {
+    if (originalLogLevel === undefined) {
+      delete process.env.LOG_LEVEL;
+    } else {
+      process.env.LOG_LEVEL = originalLogLevel;
+    }
+    if (originalNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = originalNodeEnv;
+    }
+  });
+
+  function makeStream(): { lines: Record<string, unknown>[]; stream: NodeJS.WriteStream } {
+    const lines: Record<string, unknown>[] = [];
+    const stream = {
+      write: (chunk: unknown) => {
+        try { lines.push(JSON.parse(String(chunk))); } catch { /* ignore */ }
+        return true;
+      },
+    } as unknown as NodeJS.WriteStream;
+    return { lines, stream };
+  }
+
+  it('produces no output when LOG_LEVEL is unset and NODE_ENV=test', () => {
+    delete process.env.LOG_LEVEL;
+    process.env.NODE_ENV = 'test';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ stream });
+    logger.info('should be silent');
+    logger.warn('also silent');
+    expect(lines).toHaveLength(0);
+  });
+
+  it('produces no output when LOG_LEVEL is empty and NODE_ENV=test', () => {
+    process.env.LOG_LEVEL = '';
+    process.env.NODE_ENV = 'test';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ stream });
+    logger.info('should be silent');
+    expect(lines).toHaveLength(0);
+  });
+
+  it('defaults to info level when LOG_LEVEL is unset and NODE_ENV is not test', () => {
+    delete process.env.LOG_LEVEL;
+    process.env.NODE_ENV = 'production';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ stream });
+    logger.debug('should not appear');
+    logger.info('should appear');
+    expect(lines.filter((l) => l.msg === 'should not appear')).toHaveLength(0);
+    expect(lines.filter((l) => l.msg === 'should appear')).toHaveLength(1);
+  });
+
+  it('logs one warning and uses the default when LOG_LEVEL is an unknown value', () => {
+    process.env.LOG_LEVEL = 'verbose';
+    process.env.NODE_ENV = 'production';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ stream });
+    logger.debug('should not appear');
+    logger.info('should appear');
+    // exactly one warning about the ignored value
+    const warnings = lines.filter((l) => l.level === 'warn' && String(l.msg).includes('LOG_LEVEL'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].value).toBe('verbose');
+    // falls back to info, so debug is suppressed and info is emitted
+    expect(lines.filter((l) => l.msg === 'should not appear')).toHaveLength(0);
+    expect(lines.filter((l) => l.msg === 'should appear')).toHaveLength(1);
+  });
+
+  it('honours a valid LOG_LEVEL value', () => {
+    process.env.LOG_LEVEL = 'debug';
+    process.env.NODE_ENV = 'production';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ stream });
+    logger.debug('debug msg');
+    logger.info('info msg');
+    expect(lines.filter((l) => l.msg === 'debug msg')).toHaveLength(1);
+    expect(lines.filter((l) => l.msg === 'info msg')).toHaveLength(1);
+  });
+
+  it('opts.level takes precedence over LOG_LEVEL env var', () => {
+    process.env.LOG_LEVEL = 'debug';
+    process.env.NODE_ENV = 'production';
+    const { lines, stream } = makeStream();
+    const logger = createLogger({ level: 'warn', stream });
+    logger.debug('no');
+    logger.info('no');
+    logger.warn('yes');
+    expect(lines.filter((l) => l.msg === 'yes')).toHaveLength(1);
+    expect(lines.filter((l) => l.msg === 'no')).toHaveLength(0);
   });
 });

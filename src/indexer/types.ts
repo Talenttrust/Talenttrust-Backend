@@ -119,6 +119,7 @@ export interface EventStoreState {
 export interface EventStore {
   getCursor(): string | null;
   setCursor(cursor: string): void;
+  clearCursor(): void;
   append(events: IndexedEvent[]): IndexedEvent[];
   query(filter: {
     escrowId?: string;
@@ -149,6 +150,9 @@ export interface IndexerState {
   lastError: string | null;
   eventsStored: number;
   lagLedgers: number;
+  latestLedger: number | null;
+  lastIndexedLedger: number | null;
+  gapDetected: boolean;
 }
 
 export interface GetEventsResponse {
