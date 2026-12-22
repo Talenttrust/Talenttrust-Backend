@@ -194,6 +194,40 @@ describe('EventIndexer', () => {
     expect(store.getCursor()).toBe('cursor-150');
   });
 
+  it('resumes from the restored snapshot cursor after a restart', async () => {
+    const sourceStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer() as any;
+    const indexer = new EventIndexer(sourceStore, undefined);
+    (indexer as any).rpc = fakeServer;
+
+    populateEvents(fakeServer, 100);
+
+    const first = await indexer.runOnce({ limit: 50, maxPages: 1 });
+    expect(first.processed).toBe(50);
+    expect(sourceStore.getCursor()).toBe('cursor-50');
+
+    const snapshot = JSON.parse(JSON.stringify(sourceStore.exportState()));
+    const restoredStore = new InMemoryEventStore();
+    restoredStore.importState(snapshot);
+    expect(restoredStore.getCursor()).toBe('cursor-50');
+    expect(restoredStore.query({}).data).toEqual(sourceStore.query({}).data);
+
+    const seenCursors: Array<string | undefined> = [];
+    const originalGetEvents = fakeServer.getEvents.bind(fakeServer);
+    fakeServer.getEvents = async (opts: any) => {
+      seenCursors.push(opts.cursor);
+      return originalGetEvents(opts);
+    };
+
+    const restartedIndexer = new EventIndexer(restoredStore, undefined);
+    (restartedIndexer as any).rpc = fakeServer;
+    const next = await restartedIndexer.runOnce({ limit: 50, maxPages: 1 });
+    expect(seenCursors[0]).toBe('cursor-50');
+    expect(next.processed).toBe(50);
+    expect(restoredStore.getEventsStored()).toBe(100);
+    expect(restoredStore.getCursor()).toBe('cursor-100');
+  });
+
   it('drains across 3 pages in a single run', async () => {
     const store = new InMemoryEventStore();
     const fakeServer = new FakeServer() as any;
@@ -791,6 +825,99 @@ describe('InMemoryEventStore', () => {
     expect(store.query({ escrowId: 'old-esc' }).data).toEqual([]);
     const newest = store.query({ limit: 1 });
     expect(newest.data[0].id).toBe('e-10004');
+  });
+
+  it('round-trips cursor, events, indexes, and exact bigint amounts through JSON', () => {
+    const BIG_AMOUNT = '340282366920938463463374607431768211455';
+    const store = new InMemoryEventStore();
+    store.append([
+      {
+        id: 'e-1',
+        ledger: 10,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-1',
+        event: {
+          type: 'Created',
+          data: { escrowId: 'esc-1', client: 'C', freelancer: 'F', total: BIG_AMOUNT },
+        },
+      },
+      {
+        id: 'e-2',
+        ledger: 11,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-2',
+        event: {
+          type: 'Deposit',
+          data: { escrowId: 'esc-1', amount: BIG_AMOUNT },
+        },
+      },
+      {
+        id: 'e-3',
+        ledger: 12,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-3',
+        event: {
+          type: 'Paused',
+          data: { paused: true },
+        },
+      },
+    ]);
+    store.setCursor('cursor-42');
+
+    const snapshot = JSON.parse(JSON.stringify(store.exportState()));
+    const restored = new InMemoryEventStore();
+    restored.importState(snapshot);
+
+    expect(restored.getCursor()).toBe('cursor-42');
+    expect(restored.getEventsStored()).toBe(3);
+    expect(restored.query({}).data).toEqual(store.query({}).data);
+    expect(restored.query({ escrowId: 'esc-1' }).data).toEqual(store.query({ escrowId: 'esc-1' }).data);
+    expect(restored.query({ type: 'Deposit' }).data).toEqual(store.query({ type: 'Deposit' }).data);
+    expect(restored.query({ escrowId: 'esc-1', type: 'Deposit' }).data).toEqual(
+      store.query({ escrowId: 'esc-1', type: 'Deposit' }).data,
+    );
+
+    const deposit = restored.query({ type: 'Deposit' }).data[0];
+    expect(deposit.event).toEqual({
+      type: 'Deposit',
+      data: { escrowId: 'esc-1', amount: BIG_AMOUNT },
+    });
+
+    const firstPage = restored.query({ limit: 1 });
+    expect(firstPage.data.map((e) => e.id)).toEqual(['e-3']);
+    const secondPage = restored.query({ limit: 1, cursor: firstPage.nextCursor });
+    expect(secondPage.data.map((e) => e.id)).toEqual(['e-2']);
+
+    const filteredFirst = restored.query({ escrowId: 'esc-1', limit: 1 });
+    const filteredSecond = restored.query({
+      escrowId: 'esc-1',
+      limit: 1,
+      cursor: filteredFirst.nextCursor,
+    });
+    expect(filteredSecond.data.map((e) => e.id)).toEqual(['e-1']);
+  });
+
+  it('rejects malformed events during importState without changing existing state', () => {
+    const store = new InMemoryEventStore();
+    store.append([makeEvent('e-1', 1, 'Created', 'esc-1')]);
+
+    expect(() =>
+      store.importState({
+        cursor: null,
+        events: [
+          {
+            id: 'bad',
+            ledger: 1,
+            ledgerClosedAt: '2024-01-01T00:00:00Z',
+            txHash: 'tx-bad',
+            event: { type: 'Deposit', data: { escrowId: 'esc-1', amount: 123 } },
+          } as any,
+        ],
+      }),
+    ).toThrow(/Invalid event store state/);
+
+    expect(store.getEventsStored()).toBe(1);
+    expect(store.query({}).data.map((e) => e.id)).toEqual(['e-1']);
   });
 
   it('escrowIdOf extracts escrowId only for escrow-scoped events', () => {

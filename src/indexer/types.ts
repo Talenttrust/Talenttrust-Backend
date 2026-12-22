@@ -111,6 +111,11 @@ export function escrowIdOf(event: EscrowEvent): string | undefined {
   }
 }
 
+export interface EventStoreState {
+  cursor: string | null;
+  events: IndexedEvent[];
+}
+
 export interface EventStore {
   getCursor(): string | null;
   setCursor(cursor: string): void;
@@ -121,6 +126,8 @@ export interface EventStore {
     limit?: number;
     cursor?: string;
   }): { data: IndexedEvent[]; nextCursor?: string };
+  exportState(): EventStoreState;
+  importState(state: EventStoreState): void;
 }
 
 export interface RunOnceOptions {

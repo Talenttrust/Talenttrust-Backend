@@ -394,12 +394,12 @@ Routes that take a body (`POST /api/v1/contracts` and `/extend-deadline`, `/depo
 
 ## Snapshot persistence (self-hosted)
 
-For self-hosted deployments running `src/index.ts`, set `STORE_SNAPSHOT_PATH` to persist `EscrowStore` state (contracts, revisions, templates, reputation, reviews, ID counters, and the hash-chained audit log) to a JSON file without introducing a database dependency.
+For self-hosted deployments running `src/index.ts`, set `STORE_SNAPSHOT_PATH` to persist `EscrowStore` state (contracts, revisions, templates, reputation, reviews, ID counters, and the hash-chained audit log) and the indexer state (Soroban event cursor and up to 10,000 decoded events) to a JSON file without introducing a database dependency.
 
 - `STORE_SNAPSHOT_PATH`: path to the snapshot file (unset = disabled, pure in-memory mode).
 - `STORE_SNAPSHOT_INTERVAL_MS`: periodic flush interval in milliseconds (default `30000`).
 
-Snapshots are written atomically (temp file in the same directory + rename) on each interval and on graceful shutdown (`SIGTERM`/`SIGINT`). On startup, an existing snapshot is loaded and validated (including `schemaVersion` and the audit hash chain); a corrupt or newer-version file aborts startup immediately with a clear error.
+Snapshots are written atomically (temp file in the same directory + rename) on each interval and on graceful shutdown (`SIGTERM`/`SIGINT`). On startup, an existing snapshot is loaded and validated (including `schemaVersion` and the audit hash chain) before the indexer poller starts; a corrupt or newer-version file aborts startup immediately with a clear error. Older snapshots without an `indexer` section still load. Bigint event amounts are stored as decimal strings and preserved exactly across restarts.
 
 **Limitations:**
 - **Not enabled on Vercel** (`api/index.ts` remains pure in-memory; serverless filesystems are ephemeral).

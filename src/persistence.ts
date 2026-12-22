@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import { AuditStore, type AuditSnapshot } from './audit';
+import type { EventStore, EventStoreState } from './indexer/types';
 import {
   EscrowStore,
   type ChainInfo,
@@ -15,7 +16,7 @@ import {
   type TemplateMode,
 } from './store';
 
-export const SNAPSHOT_SCHEMA_VERSION = 1;
+export const SNAPSHOT_SCHEMA_VERSION = 2;
 export const DEFAULT_SNAPSHOT_INTERVAL_MS = 30_000;
 
 export interface SerializedMilestone {
@@ -77,12 +78,14 @@ export interface StoreSnapshot {
     nextTemplateId: number;
   };
   audit: AuditSnapshot;
+  indexer: EventStoreState;
 }
 
 export interface SnapshotPersistenceOptions {
   filePath: string;
   intervalMs?: number;
   onError?: (err: unknown) => void;
+  eventStore?: EventStore;
 }
 
 export interface SnapshotController {
@@ -108,8 +111,9 @@ function assertPositiveInt(value: unknown, field: string): number {
   return value;
 }
 
-export function serializeStore(store: EscrowStore): StoreSnapshot {
+export function serializeStore(store: EscrowStore, eventStore?: EventStore): StoreSnapshot {
   const state = store.exportState();
+  const indexerState = eventStore ? eventStore.exportState() : { cursor: null, events: [] };
 
   const contracts: SerializedContract[] = state.contracts.map((c) => ({
     id: c.id,
@@ -172,10 +176,14 @@ export function serializeStore(store: EscrowStore): StoreSnapshot {
       nextTemplateId: state.nextTemplateId,
     },
     audit: structuredClone(state.audit),
+    indexer: {
+      cursor: indexerState.cursor,
+      events: structuredClone(indexerState.events),
+    },
   };
 }
 
-export function restoreStore(store: EscrowStore, snapshot: unknown): void {
+export function restoreStore(store: EscrowStore, snapshot: unknown, eventStore?: EventStore): void {
   if (!isPlainObject(snapshot)) {
     throw new Error('Corrupt snapshot: root value must be a JSON object');
   }
@@ -188,6 +196,25 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
     throw new Error(
       `Unsupported snapshot schemaVersion ${version} (this build supports up to ${SNAPSHOT_SCHEMA_VERSION})`,
     );
+  }
+
+  let indexerState: EventStoreState | undefined;
+  if (snapshot.indexer !== undefined) {
+    const rawIndexer = snapshot.indexer;
+    if (!isPlainObject(rawIndexer)) {
+      throw new Error('Corrupt snapshot: "indexer" must be an object');
+    }
+    const rawCursor = rawIndexer.cursor;
+    if (rawCursor !== null && typeof rawCursor !== 'string') {
+      throw new Error('Corrupt snapshot: "indexer.cursor" must be a string or null');
+    }
+    if (!Array.isArray(rawIndexer.events)) {
+      throw new Error('Corrupt snapshot: "indexer.events" must be an array');
+    }
+    indexerState = {
+      cursor: rawCursor,
+      events: structuredClone(rawIndexer.events) as EventStoreState['events'],
+    };
   }
 
   if (!Array.isArray(snapshot.contracts)) {
@@ -326,6 +353,15 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
     );
   }
 
+  if (eventStore && indexerState) {
+    try {
+      eventStore.importState(indexerState);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Corrupt snapshot: invalid "indexer" section (${detail})`);
+    }
+  }
+
   store.importState({
     contracts,
     templates,
@@ -339,14 +375,14 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
   });
 }
 
-export function writeSnapshotAtomic(filePath: string, store: EscrowStore): void {
+export function writeSnapshotAtomic(filePath: string, store: EscrowStore, eventStore?: EventStore): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(
     dir,
     `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
   );
-  const payload = JSON.stringify(serializeStore(store));
+  const payload = JSON.stringify(serializeStore(store, eventStore));
   try {
     fs.writeFileSync(tmpPath, payload, 'utf8');
     fs.renameSync(tmpPath, filePath);
@@ -360,7 +396,7 @@ export function writeSnapshotAtomic(filePath: string, store: EscrowStore): void 
   }
 }
 
-export function loadSnapshotFile(filePath: string, store: EscrowStore): boolean {
+export function loadSnapshotFile(filePath: string, store: EscrowStore, eventStore?: EventStore): boolean {
   if (!fs.existsSync(filePath)) {
     return false;
   }
@@ -372,7 +408,7 @@ export function loadSnapshotFile(filePath: string, store: EscrowStore): boolean 
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Corrupt snapshot file "${filePath}": invalid JSON (${detail})`);
   }
-  restoreStore(store, parsed);
+  restoreStore(store, parsed, eventStore);
   return true;
 }
 
@@ -399,7 +435,7 @@ export function startSnapshotPersistence(
   let stopped = false;
 
   const flush = () => {
-    writeSnapshotAtomic(options.filePath, store);
+    writeSnapshotAtomic(options.filePath, store, options.eventStore);
   };
 
   const timer = setInterval(() => {
