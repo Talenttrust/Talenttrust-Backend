@@ -6,8 +6,8 @@ describe('project()', () => {
   const store = new EscrowStore();
   const created = store.create({
     title: 'Landing page redesign',
-    client: 'GA',
-    freelancer: 'GB',
+    client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+    freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
     milestones: [
       { title: 'Wireframes', amount: 250 },
       { title: 'Visual design', amount: 500 },
@@ -84,7 +84,7 @@ describe('project()', () => {
   });
 
   it('deep-copies dispute object', () => {
-    store.openDispute(created.id, 'GA', 'reason');
+    store.openDispute(created.id, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', 'reason');
     const disputed = store.get(created.id);
     const out = project(disputed, parseFieldSpec('dispute'));
     (out.dispute as unknown as Record<string, unknown>).reason = 'mutated';

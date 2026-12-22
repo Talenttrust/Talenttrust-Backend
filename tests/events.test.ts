@@ -14,11 +14,11 @@ describe('Events API', () => {
   it('returns events with pagination', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const symbol = xdr.ScVal.scvSymbol('created');
     const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
-    const address = xdr.ScVal.scvString('GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+    const address = xdr.ScVal.scvString('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX');
     const amount = nativeToScVal(100n, { type: 'u128' });
 
     for (let i = 0; i < 10; i++) {
@@ -32,8 +32,8 @@ describe('Events API', () => {
             type: 'Created',
             data: {
               escrowId: '1',
-              client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+              client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+              freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
               total: '100',
             },
           },
@@ -50,7 +50,7 @@ describe('Events API', () => {
   it('filters by escrowId', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -62,8 +62,8 @@ describe('Events API', () => {
           type: 'Created',
           data: {
             escrowId: '1',
-            client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
             total: '100',
           },
         },
@@ -77,8 +77,8 @@ describe('Events API', () => {
           type: 'Created',
           data: {
             escrowId: '2',
-            client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
             total: '200',
           },
         },
@@ -94,7 +94,7 @@ describe('Events API', () => {
   it('filters by type', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -106,8 +106,8 @@ describe('Events API', () => {
           type: 'Created',
           data: {
             escrowId: '1',
-            client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
             total: '100',
           },
         },
@@ -136,7 +136,7 @@ describe('Events API', () => {
   it('paginates with cursor', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     for (let i = 0; i < 10; i++) {
       eventStore.append([
@@ -149,8 +149,8 @@ describe('Events API', () => {
             type: 'Created',
             data: {
               escrowId: '1',
-              client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-              freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+              client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+              freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
               total: '100',
             },
           },
@@ -170,7 +170,7 @@ describe('Events API', () => {
   it('returns 400 invalid_cursor for unknown cursor', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/events?cursor=does-not-exist');
     expect(response.status).toBe(400);
@@ -180,7 +180,7 @@ describe('Events API', () => {
   it('returns 400 invalid_cursor for cursor not in filtered set', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     eventStore.append([
       {
@@ -192,8 +192,8 @@ describe('Events API', () => {
           type: 'Created',
           data: {
             escrowId: '1',
-            client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
             total: '100',
           },
         },
@@ -207,8 +207,8 @@ describe('Events API', () => {
           type: 'Created',
           data: {
             escrowId: '2',
-            client: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-            freelancer: 'GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
             total: '200',
           },
         },
@@ -229,7 +229,7 @@ describe('Events API', () => {
   it('returns 400 invalid_type for unknown event type', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/events?type=NonExistentType');
     expect(response.status).toBe(400);
@@ -239,7 +239,7 @@ describe('Events API', () => {
   it('returns indexer status', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).get('/api/v1/chain/indexer');
     expect(response.status).toBe(200);
@@ -257,16 +257,16 @@ describe('contract.updated and reputation.updated over HTTP', () => {
     const seen: EscrowEvent[] = [];
     events.on((event) => seen.push(event));
     const store = new EscrowStore(events);
-    return { app: createApp(store), seen };
+    return { app: createApp({ store }), seen };
   };
   const create = async (app: ReturnType<typeof createApp>) =>
-    (await request(app).post('/api/v1/contracts').send({ client: 'GCLIENT', freelancer: 'GFREELANCER', milestones: [{ amount: 10 }] }).expect(201)).body;
+    (await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL', milestones: [{ amount: 10 }] }).expect(201)).body;
 
   it('PATCH emits contract.updated exactly once with the revision', async () => {
     const { app, seen } = setup();
     const contract = await create(app);
     seen.length = 0;
-    const res = await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GCLIENT', milestones: [{ amount: 20 }] }).expect(200);
+    const res = await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', milestones: [{ amount: 20 }] }).expect(200);
     expect(seen.map((event) => event.eventType)).toEqual(['contract.updated']);
     expect(seen[0].data.contract).toMatchObject({ id: contract.id, revision: res.body.revision });
     expect(seen[0].data.revision).toMatchObject({ revision: res.body.revision, changes: [{ field: 'milestones' }] });
@@ -277,7 +277,7 @@ describe('contract.updated and reputation.updated over HTTP', () => {
     const contract = await create(app);
     seen.length = 0;
     const fundingDeadline = new Date(Date.parse(contract.fundingDeadline) + 86_400_000).toISOString();
-    await request(app).post(`/api/v1/contracts/${contract.id}/extend-deadline`).send({ client: 'GCLIENT', fundingDeadline }).expect(200);
+    await request(app).post(`/api/v1/contracts/${contract.id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', fundingDeadline }).expect(200);
     expect(seen.map((event) => event.eventType)).toEqual(['contract.updated']);
     expect(seen[0].data.contract).toMatchObject({ id: contract.id, fundingDeadline });
   });
@@ -286,9 +286,9 @@ describe('contract.updated and reputation.updated over HTTP', () => {
     const { app, seen } = setup();
     const contract = await create(app);
     seen.length = 0;
-    await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GOTHER', title: 'x' }).expect(403);
-    await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GCLIENT' }).expect(400);
-    await request(app).post(`/api/v1/contracts/${contract.id}/extend-deadline`).send({ client: 'GCLIENT', fundingDeadline: 'soon' }).expect(400);
+    await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJVK6H', title: 'x' }).expect(403);
+    await request(app).patch(`/api/v1/contracts/${contract.id}`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3' }).expect(400);
+    await request(app).post(`/api/v1/contracts/${contract.id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', fundingDeadline: 'soon' }).expect(400);
     expect(seen).toEqual([]);
   });
 
@@ -298,10 +298,10 @@ describe('contract.updated and reputation.updated over HTTP', () => {
     await request(app).post(`/api/v1/contracts/${contract.id}/deposit`).send({ amount: 10 }).expect(200);
     await request(app).post(`/api/v1/contracts/${contract.id}/milestones/0/release`).send({}).expect(200);
     seen.length = 0;
-    await request(app).post(`/api/v1/contracts/${contract.id}/reviews`).send({ reviewer: 'GFREELANCER', rating: 5 }).expect(201);
+    await request(app).post(`/api/v1/contracts/${contract.id}/reviews`).send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL', rating: 5 }).expect(201);
     expect(seen.map((event) => event.eventType)).toEqual(['reputation.updated']);
-    expect(seen[0].data.reputation).toMatchObject({ address: 'GCLIENT', asClient: { completedContracts: 1, averageRating: 5 } });
-    await request(app).post(`/api/v1/contracts/${contract.id}/reviews`).send({ reviewer: 'GFREELANCER', rating: 5 }).expect(409);
+    expect(seen[0].data.reputation).toMatchObject({ address: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', asClient: { completedContracts: 1, averageRating: 5 } });
+    await request(app).post(`/api/v1/contracts/${contract.id}/reviews`).send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL', rating: 5 }).expect(409);
     expect(seen).toHaveLength(1);
   });
 });
