@@ -116,6 +116,7 @@ describe('store snapshot persistence', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -331,6 +332,86 @@ describe('store snapshot persistence', () => {
     expect(restored.list()).toEqual(source.list());
     expect(restored.audit.verify().valid).toBe(true);
   });
+
+  test('flushes file data and closes it before rename, then flushes the directory', () => {
+    const filePath = path.join(tmpDir, 'store.json');
+    const open = jest.spyOn(fs, 'openSync').mockReturnValueOnce(101).mockReturnValueOnce(102);
+    const write = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
+    const sync = jest.spyOn(fs, 'fsyncSync').mockImplementation(() => {});
+    const close = jest.spyOn(fs, 'closeSync').mockImplementation(() => {});
+    const rename = jest.spyOn(fs, 'renameSync').mockImplementation(() => {});
+
+    writeSnapshotAtomic(filePath, new EscrowStore());
+
+    expect(open.mock.calls[0][1]).toBe('wx');
+    expect(write).toHaveBeenCalledWith(101, expect.any(String), 'utf8');
+    expect(sync.mock.calls).toEqual([[101], [102]]);
+    expect(close.mock.calls).toEqual([[101], [102]]);
+    expect(open.mock.calls[1]).toEqual([tmpDir, 'r']);
+    const before = (a: number, b: number) => expect(a).toBeLessThan(b);
+    before(write.mock.invocationCallOrder[0], sync.mock.invocationCallOrder[0]);
+    before(sync.mock.invocationCallOrder[0], close.mock.invocationCallOrder[0]);
+    before(close.mock.invocationCallOrder[0], rename.mock.invocationCallOrder[0]);
+    before(rename.mock.invocationCallOrder[0], open.mock.invocationCallOrder[1]);
+    before(open.mock.invocationCallOrder[1], sync.mock.invocationCallOrder[1]);
+    before(sync.mock.invocationCallOrder[1], close.mock.invocationCallOrder[1]);
+  });
+
+  test.each(['write', 'fsync', 'close', 'rename'] as const)(
+    'preserves the existing snapshot and removes the temp file on %s failure', (stage) => {
+      const filePath = path.join(tmpDir, 'store.json');
+      fs.writeFileSync(filePath, 'original');
+      const failure = new Error(`${stage} failed`);
+      const close = jest.spyOn(fs, 'closeSync');
+      const rename = jest.spyOn(fs, 'renameSync');
+      if (stage === 'write') jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => { throw failure; });
+      if (stage === 'fsync') jest.spyOn(fs, 'fsyncSync').mockImplementationOnce(() => { throw failure; });
+      if (stage === 'close') close.mockImplementationOnce(() => { throw failure; });
+      if (stage === 'rename') rename.mockImplementationOnce(() => { throw failure; });
+
+      expect(() => writeSnapshotAtomic(filePath, new EscrowStore())).toThrow(failure);
+      expect(close).toHaveBeenCalled();
+      if (stage !== 'rename') expect(rename).not.toHaveBeenCalled();
+      expect(fs.readFileSync(filePath, 'utf8')).toBe('original');
+      expect(fs.readdirSync(tmpDir)).toEqual(['store.json']);
+    },
+  );
+
+  test.each(['open', 'fsync', 'close'] as const)(
+    'ignores directory %s failures after committing the snapshot', (stage) => {
+      const filePath = path.join(tmpDir, 'store.json');
+      const originalOpen = fs.openSync;
+      const originalSync = fs.fsyncSync;
+      const originalClose = fs.closeSync;
+      const directoryFd = 123456;
+      const failure = new Error('directory operation unsupported');
+      jest.spyOn(fs, 'openSync').mockImplementation((...args) => {
+        if (args[0] === tmpDir) {
+          if (stage === 'open') throw failure;
+          return directoryFd;
+        }
+        return originalOpen(...args);
+      });
+      jest.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (fd === directoryFd) {
+          if (stage === 'fsync') throw failure;
+          return;
+        }
+        originalSync(fd);
+      });
+      const close = jest.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        if (fd === directoryFd) {
+          if (stage === 'close') throw failure;
+          return;
+        }
+        originalClose(fd);
+      });
+      expect(() => writeSnapshotAtomic(filePath, new EscrowStore())).not.toThrow();
+      if (stage !== 'open') expect(close).toHaveBeenCalledWith(directoryFd);
+      expect(loadSnapshotFile(filePath, new EscrowStore())).toBe(true);
+      expect(fs.readdirSync(tmpDir)).toEqual(['store.json']);
+    },
+  );
 
   test('returns false when snapshot file does not exist', () => {
     const filePath = path.join(tmpDir, 'does-not-exist.json');
