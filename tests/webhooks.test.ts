@@ -1053,6 +1053,47 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
       expect(maxActiveByUrl.get(`/sub-${s}`)).toBe(1);
     }
   });
+
+  it('exports and imports subscriptions (with grace secrets) and pending deliveries', async () => {
+    const events1 = new StoreEventEmitter();
+    const failingClient = jest.fn(async () => ({ statusCode: 503 }));
+    const manager1 = new WebhookManager(events1, {
+      httpClient: failingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await manager1.create({ url: 'http://localhost:12345/hook', events: ['contract.created'] });
+    const rotated = manager1.rotateSecret(created.subscription.id, 3600);
+    events1.emit('contract.created', { contractId: 42 });
+    await waitFor(() => failingClient.mock.calls.length === 1);
+
+    const exported = manager1.exportState();
+    expect(exported.subscriptions).toHaveLength(1);
+    expect(exported.subscriptions[0].secret).toBe(rotated.secret);
+    expect(exported.subscriptions[0].previousSecret).toBe(created.secret);
+    expect(exported.pendingDeliveries).toHaveLength(1);
+    expect(exported.pendingDeliveries[0].nextAttemptAt).toBeTruthy();
+
+    const events2 = new StoreEventEmitter();
+    const succeedingClient = jest.fn(async () => ({ statusCode: 200 }));
+    const manager2 = new WebhookManager(events2, {
+      httpClient: succeedingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+    manager2.importState(exported);
+
+    const futureTime = new Date(exported.pendingDeliveries[0].nextAttemptAt!).getTime() + 1000;
+    const result = await manager2.processDue(futureTime);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(succeedingClient).toHaveBeenCalledTimes(1);
+
+    // createApp exposes injected WebhookManager on app.locals.webhooks
+    const store = new EscrowStore();
+    const app = createApp({ store, webhooks: manager2 });
+    expect(app.locals.webhooks).toBe(manager2);
+  });
 });
 
 describe('webhook sequence numbers and ordered delivery', () => {

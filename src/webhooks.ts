@@ -26,9 +26,36 @@ export interface WebhookSubscriptionFilter {
   escrowId?: string[];
 }
 
-interface WebhookSubscription extends WebhookSubscriptionPublic {
+export interface WebhookSubscriptionState extends WebhookSubscriptionPublic {
   secret: string;
   previousSecret?: string;
+}
+
+type WebhookSubscription = WebhookSubscriptionState;
+
+export interface PendingWebhookDeliveryState {
+  id: string;
+  subscriptionId: string;
+  eventId: string;
+  eventType: string;
+  status: 'pending';
+  attempts: number;
+  statusCode?: number;
+  lastError?: string;
+  redeliveryOf?: string;
+  nextAttemptAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  secret: string;
+  previousSecret?: string;
+  previousExpiresAt?: string;
+  payload: string;
+}
+
+export interface WebhookManagerState {
+  subscriptions: WebhookSubscriptionState[];
+  pendingDeliveries: PendingWebhookDeliveryState[];
 }
 
 export type WebhookDeliveryStatus = 'pending' | 'success' | 'failed';
@@ -854,6 +881,75 @@ export class WebhookManager {
     this.trimHistory();
     const remaining = dueDeliveries.length - processed;
     return { processed, succeeded, failed, remaining, timedOut };
+  }
+
+  exportState(): WebhookManagerState {
+    const subscriptions: WebhookSubscriptionState[] = [...this.subscriptions.values()].map((sub) =>
+      structuredClone(sub),
+    );
+    const pendingDeliveries: PendingWebhookDeliveryState[] = [];
+    for (const delivery of this.deliveries.values()) {
+      if (delivery.status !== 'pending') continue;
+      const payload = this.payloads.get(delivery.id) ?? JSON.stringify(delivery.event);
+      pendingDeliveries.push({
+        id: delivery.id,
+        subscriptionId: delivery.subscriptionId,
+        eventId: delivery.eventId,
+        eventType: delivery.eventType,
+        status: 'pending',
+        attempts: delivery.attempts,
+        ...(delivery.statusCode !== undefined ? { statusCode: delivery.statusCode } : {}),
+        ...(delivery.lastError !== undefined ? { lastError: delivery.lastError } : {}),
+        ...(delivery.redeliveryOf !== undefined ? { redeliveryOf: delivery.redeliveryOf } : {}),
+        nextAttemptAt: delivery.nextAttemptAt ?? null,
+        createdAt: delivery.createdAt,
+        updatedAt: delivery.updatedAt,
+        url: delivery.url,
+        secret: delivery.secret,
+        ...(delivery.previousSecret !== undefined ? { previousSecret: delivery.previousSecret } : {}),
+        ...(delivery.previousExpiresAt !== undefined ? { previousExpiresAt: delivery.previousExpiresAt } : {}),
+        payload,
+      });
+    }
+    return { subscriptions, pendingDeliveries };
+  }
+
+  importState(state: WebhookManagerState): void {
+    this.subscriptions.clear();
+    this.deliveries.clear();
+    this.deliveriesBySubscription.clear();
+    this.payloads.clear();
+
+    for (const sub of state.subscriptions) {
+      this.subscriptions.set(sub.id, structuredClone(sub));
+    }
+
+    for (const pending of state.pendingDeliveries) {
+      const record: WebhookDeliveryRecord = {
+        id: pending.id,
+        subscriptionId: pending.subscriptionId,
+        eventId: pending.eventId,
+        eventType: pending.eventType,
+        status: 'pending',
+        attempts: pending.attempts,
+        ...(pending.statusCode !== undefined ? { statusCode: pending.statusCode } : {}),
+        ...(pending.lastError !== undefined ? { lastError: pending.lastError } : {}),
+        ...(pending.redeliveryOf !== undefined ? { redeliveryOf: pending.redeliveryOf } : {}),
+        nextAttemptAt: pending.nextAttemptAt,
+        createdAt: pending.createdAt,
+        updatedAt: pending.updatedAt,
+        url: pending.url,
+        secret: pending.secret,
+        ...(pending.previousSecret !== undefined ? { previousSecret: pending.previousSecret } : {}),
+        ...(pending.previousExpiresAt !== undefined ? { previousExpiresAt: pending.previousExpiresAt } : {}),
+        event: JSON.parse(pending.payload) as EscrowEvent,
+      };
+      this.deliveries.set(record.id, record);
+      this.payloads.set(record.id, pending.payload);
+      const perSubscription = this.deliveriesBySubscription.get(record.subscriptionId);
+      if (perSubscription) perSubscription.push(record);
+      else this.deliveriesBySubscription.set(record.subscriptionId, [record]);
+    }
   }
 
   startRetryRunner(intervalMs: number): { stop: () => void } {
