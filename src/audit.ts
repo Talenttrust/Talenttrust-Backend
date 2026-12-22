@@ -272,6 +272,10 @@ export class AuditStore {
     return this.truncatedBeforeSeq;
   }
 
+  getMaxEntries(): number {
+    return this.maxEntries;
+  }
+
   /**
    * Export a deep-cloned snapshot of the audit store state.
    */
@@ -293,7 +297,8 @@ export class AuditStore {
    */
   loadSnapshot(snapshot: AuditSnapshot): void {
     const entries = structuredClone(snapshot.entries);
-    const retained = entries.length > this.maxEntries ? entries.slice(-this.maxEntries) : entries;
+    const droppedCount = Math.max(0, entries.length - this.maxEntries);
+    const retained = droppedCount > 0 ? entries.slice(-this.maxEntries) : entries;
     this.ring = new Array<AuditEntry | undefined>(this.maxEntries);
     this.head = 0;
     this.count = retained.length;
@@ -310,7 +315,12 @@ export class AuditStore {
     }
     this.nextSeq = snapshot.nextSeq;
     this.prevHash = snapshot.prevHash;
-    this.truncatedBeforeSeq = snapshot.truncatedBeforeSeq;
+    this.truncatedBeforeSeq =
+      droppedCount > 0
+        ? snapshot.truncatedBeforeSeq === null
+          ? entries[0].seq
+          : Math.min(snapshot.truncatedBeforeSeq, entries[0].seq)
+        : snapshot.truncatedBeforeSeq;
   }
 
   /**

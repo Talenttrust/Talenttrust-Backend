@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { EscrowStore } from '../src/store';
+import { AuditStore } from '../src/audit';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   DEFAULT_SNAPSHOT_INTERVAL_MS,
@@ -176,6 +177,28 @@ describe('store snapshot persistence', () => {
       milestones: [{ title: 'M1', amount: 500 }],
     });
     expect(nextTemplate.id).toBe(3);
+  });
+
+  test('verifies and restores audit snapshots using the target store capacity', () => {
+    const source = buildPopulatedStore();
+    const snapshot = serializeStore(source);
+    const target = new EscrowStore();
+    target.audit = new AuditStore(5);
+
+    restoreStore(target, snapshot);
+
+    expect(target.audit.verify()).toEqual({
+      valid: true,
+      entries: 5,
+      truncatedBeforeSeq: snapshot.audit.entries[0].seq,
+      maxEntries: 5,
+    });
+
+    const tamperedSnapshot = serializeStore(source);
+    tamperedSnapshot.audit.entries[tamperedSnapshot.audit.entries.length - 1].action = 'deposit';
+    const tamperedTarget = new EscrowStore();
+    tamperedTarget.audit = new AuditStore(5);
+    expect(() => restoreStore(tamperedTarget, tamperedSnapshot)).toThrow(/audit hash chain verification failed/i);
   });
 
   test('writes atomically without leftover temp files and loads back from disk', () => {

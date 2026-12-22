@@ -162,6 +162,45 @@ describe('TalentTrust API', () => {
       expect(audit.getTruncatedBeforeSeq()).toBeGreaterThan(0);
     });
 
+    it('marks entries trimmed during snapshot load and detects tampering in retained entries', () => {
+      const source = new AuditStore(10);
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+      for (let i = 0; i < 10; i++) {
+        source.append({ contractId: 1, action: 'deposit', before: state, after: state, details: {} });
+      }
+
+      const restored = new AuditStore(5);
+      restored.loadSnapshot(source.toSnapshot());
+
+      expect(restored.getTruncatedBeforeSeq()).toBe(1);
+      expect(restored.verify()).toEqual({ valid: true, entries: 5, truncatedBeforeSeq: 1, maxEntries: 5 });
+
+      restored._tamperWithEntry(6, (entry) => {
+        entry.after.fundedAmount = 123;
+      });
+      expect(restored.verify()).toEqual({
+        valid: false,
+        entries: 5,
+        truncatedBeforeSeq: 1,
+        maxEntries: 5,
+        brokenAt: 6,
+      });
+    });
+
+    it('preserves an earlier truncation sequence when loading a smaller snapshot capacity', () => {
+      const source = new AuditStore(5);
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+      for (let i = 0; i < 10; i++) {
+        source.append({ contractId: 1, action: 'deposit', before: state, after: state, details: {} });
+      }
+
+      const restored = new AuditStore(3);
+      restored.loadSnapshot(source.toSnapshot());
+
+      expect(restored.getTruncatedBeforeSeq()).toBe(1);
+      expect(restored.verify().valid).toBe(true);
+    });
+
     it('reports no truncation for a fresh audit store', () => {
       const verify = new AuditStore(3).verify();
       expect(verify.truncatedBeforeSeq).toBeNull();

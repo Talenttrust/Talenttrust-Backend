@@ -317,7 +317,7 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
   };
 
   // Validate audit hash chain before mutating the target store.
-  const auditVerifier = new AuditStore();
+  const auditVerifier = new AuditStore(store.audit.getMaxEntries());
   auditVerifier.loadSnapshot(auditSnapshot);
   const verification = auditVerifier.verify();
   if (!verification.valid) {
