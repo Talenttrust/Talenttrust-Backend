@@ -20,7 +20,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
   beforeEach(() => {
     store = new EscrowStore().seed();
-    app = createApp(store, manager);
+    app = createApp({ store, receiptManager: manager });
   });
 
   describe('Key Rotation Support', () => {
@@ -165,7 +165,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
       const newSecret = newKeypair.secret();
 
       const rotationManager = new ReceiptManager(newSecret, oldSecret);
-      const rotationApp = createApp(store, rotationManager);
+      const rotationApp = createApp({ store, receiptManager: rotationManager });
 
       const res = await request(rotationApp).get('/.well-known/talenttrust-receipts.json').expect(200);
       expect(res.body.keys).toBeDefined();
@@ -234,8 +234,8 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
       const res = await request(app)
         .post('/api/v1/contracts?receipt=true')
         .send({
-          client: 'GC_RECEIPT_CLIENT',
-          freelancer: 'GD_RECEIPT_FREELANCER',
+          client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALHYDS',
+          freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALIBYC',
           milestones: [{ amount: 500 }],
         })
         .expect(201);
@@ -250,7 +250,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
     it('attaches Receipt header on state mutations (deposit, release, dispute, cancel, reputation) when ?receipt=true', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const cid = created.body.id;
 
       // Deposit with receipt=true
@@ -283,7 +283,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
     it('does not attach Receipt header when ?receipt=true is omitted', async () => {
       const res = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 50 }] })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 50 }] })
         .expect(201);
       expect(res.headers['receipt']).toBeUndefined();
     });
@@ -310,7 +310,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
       // 1. Create a fresh contract in Created state
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'G_MATCH_CLIENT', freelancer: 'G_MATCH_FREELANCER', milestones: [{ amount: 500 }] })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALKJQS', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALMRJC', milestones: [{ amount: 500 }] })
         .expect(201);
       const cid = created.body.id;
 
@@ -356,7 +356,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
       // Create app with key rotation
       const rotationManager = new ReceiptManager(newSecret, oldSecret);
-      const rotationApp = createApp(store, rotationManager);
+      const rotationApp = createApp({ store, receiptManager: rotationManager });
 
       // Issue a receipt with the old key
       const oldManager = new ReceiptManager(oldSecret);
@@ -381,7 +381,7 @@ describe('Server-signed Escrow Receipts (Issue #1604)', () => {
 
       // Create app with only current key
       const manager = new ReceiptManager(newSecret);
-      const testApp = createApp(store, manager);
+      const testApp = createApp({ store, receiptManager: manager });
 
       // Issue a receipt with an unknown key
       const unknownManager = new ReceiptManager(unknownKeypair.secret());

@@ -1,16 +1,18 @@
+import crypto from 'crypto';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { AuditStore } from '../src/audit';
+import { RateLimiter } from '../src/rateLimit';
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   describe('Audit log', () => {
     it('returns contract history with correct before/after states', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }, { amount: 50 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }, { amount: 50 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 });
@@ -44,7 +46,7 @@ describe('TalentTrust API', () => {
     it('failed release does not create audit entry', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 50 });
@@ -59,11 +61,11 @@ describe('TalentTrust API', () => {
     it('resolve entry contains split details', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 200 });
-      await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GA', reason: 'test' });
+      await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', reason: 'test' });
       await request(app).post(`/api/v1/contracts/${id}/resolve`).send({ freelancerBps: 7000 });
 
       const history = await request(app).get(`/api/v1/contracts/${id}/history`).expect(200);
@@ -76,11 +78,11 @@ describe('TalentTrust API', () => {
 
     it('tampering with entry makes verify return invalid', async () => {
       const store = new EscrowStore();
-      const testApp = createApp(store);
+      const testApp = createApp({ store });
 
       const { body: created } = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const id = created.id;
 
       await request(testApp).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 });
@@ -112,11 +114,11 @@ describe('TalentTrust API', () => {
 
     it('history pagination works', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 50 }, { amount: 50 }, { amount: 50 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 50 }, { amount: 50 }, { amount: 50 }] });
       const id = created.id;
 
       await request(freshApp).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 });
@@ -160,6 +162,45 @@ describe('TalentTrust API', () => {
       expect(verify.maxEntries).toBe(3);
       expect(verify.truncatedBeforeSeq).toBe(1);
       expect(audit.getTruncatedBeforeSeq()).toBeGreaterThan(0);
+    });
+
+    it('marks entries trimmed during snapshot load and detects tampering in retained entries', () => {
+      const source = new AuditStore(10);
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+      for (let i = 0; i < 10; i++) {
+        source.append({ contractId: 1, action: 'deposit', before: state, after: state, details: {} });
+      }
+
+      const restored = new AuditStore(5);
+      restored.loadSnapshot(source.toSnapshot());
+
+      expect(restored.getTruncatedBeforeSeq()).toBe(1);
+      expect(restored.verify()).toEqual({ valid: true, entries: 5, truncatedBeforeSeq: 1, maxEntries: 5 });
+
+      restored._tamperWithEntry(6, (entry) => {
+        entry.after.fundedAmount = 123;
+      });
+      expect(restored.verify()).toEqual({
+        valid: false,
+        entries: 5,
+        truncatedBeforeSeq: 1,
+        maxEntries: 5,
+        brokenAt: 6,
+      });
+    });
+
+    it('preserves an earlier truncation sequence when loading a smaller snapshot capacity', () => {
+      const source = new AuditStore(5);
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+      for (let i = 0; i < 10; i++) {
+        source.append({ contractId: 1, action: 'deposit', before: state, after: state, details: {} });
+      }
+
+      const restored = new AuditStore(3);
+      restored.loadSnapshot(source.toSnapshot());
+
+      expect(restored.getTruncatedBeforeSeq()).toBe(1);
+      expect(restored.verify().valid).toBe(true);
     });
 
     it('reports no truncation for a fresh audit store', () => {
@@ -269,18 +310,18 @@ describe('TalentTrust API', () => {
 
     it('edit appends an audit entry with changedFields', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
       await request(freshApp)
         .patch(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'GA', title: 'New title' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'New title' })
         .expect(200);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -296,11 +337,11 @@ describe('TalentTrust API', () => {
 
     it('failed edit does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -308,7 +349,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .patch(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'WRONG', title: 'Bad actor' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHXJBK', title: 'Bad actor' })
         .expect(403);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -317,11 +358,11 @@ describe('TalentTrust API', () => {
 
     it('extend_deadline appends an audit entry with newDeadline', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -329,7 +370,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .post(`/api/v1/contracts/${contractId}/extend-deadline`)
         .set('If-Match', etag)
-        .send({ client: 'GA', fundingDeadline: newDeadline })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', fundingDeadline: newDeadline })
         .expect(200);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -344,11 +385,11 @@ describe('TalentTrust API', () => {
 
     it('failed extend_deadline does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -356,7 +397,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .post(`/api/v1/contracts/${contractId}/extend-deadline`)
         .set('If-Match', etag)
-        .send({ client: 'GA', fundingDeadline: '2000-01-01T00:00:00.000Z' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', fundingDeadline: '2000-01-01T00:00:00.000Z' })
         .expect(400);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -365,18 +406,18 @@ describe('TalentTrust API', () => {
 
     it('withdraw appends an audit entry and history remains accessible after deletion', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
       await request(freshApp)
         .delete(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'GA' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
         .expect(204);
 
       // Contract is gone — GET should 404
@@ -395,11 +436,11 @@ describe('TalentTrust API', () => {
 
     it('failed withdraw does not append an audit entry', async () => {
       const freshStore = new EscrowStore();
-      const freshApp = createApp(freshStore);
+      const freshApp = createApp({ store: freshStore });
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -407,7 +448,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .delete(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'WRONG' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHXJBK' })
         .expect(403);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -416,6 +457,151 @@ describe('TalentTrust API', () => {
 
     it('history returns 404 for a truly unknown contract id with no audit entries', async () => {
       await request(app).get('/api/v1/contracts/99999/history').expect(404);
+    });
+
+    describe('Incremental verification', () => {
+      const state = { status: 'Created', fundedAmount: 0, releasedAmount: 0 };
+
+      it('second verify() with no new entries does no hashing', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 5; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          const first = audit.verify();
+          expect(first).toEqual({ valid: true, entries: 5, truncatedBeforeSeq: null, maxEntries: 100_000 });
+          expect(hashSpy).toHaveBeenCalledTimes(5);
+
+          hashSpy.mockClear();
+          const second = audit.verify();
+          expect(second).toEqual(first);
+          expect(hashSpy).not.toHaveBeenCalled();
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('only hashes newly appended entries on subsequent verify() calls', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 4; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          expect(audit.verify().valid).toBe(true);
+          expect(hashSpy).toHaveBeenCalledTimes(4);
+
+          // Append 2 new entries (each append hashes once; clear spy before verify)
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: 4 } });
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: 5 } });
+          hashSpy.mockClear();
+
+          const res = audit.verify();
+          expect(res).toEqual({ valid: true, entries: 6, truncatedBeforeSeq: null, maxEntries: 100_000 });
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('still detects tampering through _tamperWithEntry after a cached verify()', () => {
+        const audit = new AuditStore();
+        for (let i = 0; i < 4; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: { ...state }, details: { i } });
+        }
+
+        expect(audit.verify().valid).toBe(true);
+
+        audit._tamperWithEntry(2, (entry) => {
+          entry.after.fundedAmount = 9999;
+        });
+
+        const res = audit.verify();
+        expect(res.valid).toBe(false);
+        expect(res.brokenAt).toBe(2);
+      });
+
+      it('resets watermark on loadSnapshot and when entries are evicted past it', () => {
+        const audit = new AuditStore(3);
+        for (let i = 0; i < 3; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i } });
+        }
+        expect(audit.verify().valid).toBe(true);
+
+        // Evict all 3 previously verified entries so eviction passes the watermark (seq 3)
+        for (let i = 0; i < 3; i++) {
+          audit.append({ contractId: 1, action: 'deposit', before: state, after: state, details: { i: i + 3 } });
+        }
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          const afterEvict = audit.verify();
+          expect(afterEvict).toEqual({ valid: true, entries: 3, truncatedBeforeSeq: 1, maxEntries: 3 });
+          expect(hashSpy).toHaveBeenCalledTimes(3);
+
+          // loadSnapshot resets watermark & cache
+          const snap = audit.toSnapshot();
+          audit.loadSnapshot(snap);
+          hashSpy.mockClear();
+
+          const afterLoad = audit.verify();
+          expect(afterLoad).toEqual({ valid: true, entries: 3, truncatedBeforeSeq: 1, maxEntries: 3 });
+          expect(hashSpy).toHaveBeenCalledTimes(3);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
+
+      it('?full=true forces a full rehash and is subject to the auth rate limit policy', async () => {
+        const store = new EscrowStore();
+        const rateLimiter = new RateLimiter({
+          enabled: true,
+          windowMs: 60_000,
+          limits: { default: 100, auth: 2, tx: 60, chain: 60 },
+        });
+        const limitedApp = createApp({ store, rateLimiter });
+
+        const { body: created } = await request(limitedApp)
+          .post('/api/v1/contracts')
+          .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] })
+          .expect(201);
+        await request(limitedApp).post(`/api/v1/contracts/${created.id}/deposit`).send({ amount: 100 }).expect(200);
+
+        const hashSpy = jest.spyOn(crypto, 'createHash');
+        try {
+          // First regular verify hashes both entries
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // Second regular verify uses cache (0 hashes) and does not consume auth budget
+          hashSpy.mockClear();
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+          expect(hashSpy).not.toHaveBeenCalled();
+
+          // ?full=true forces a full rehash (2 hashes) — 1st of 2 allowed by auth policy
+          hashSpy.mockClear();
+          const full1 = await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(200);
+          expect(full1.body.valid).toBe(true);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // 2nd ?full=true — allowed
+          hashSpy.mockClear();
+          await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(200);
+          expect(hashSpy).toHaveBeenCalledTimes(2);
+
+          // 3rd ?full=true — rate limited by auth policy (429)
+          const limited = await request(limitedApp).get('/api/v1/audit/verify?full=true').expect(429);
+          expect(limited.body.error).toBe('rate_limited');
+
+          // Regular verify still succeeds (uses default policy, not auth)
+          await request(limitedApp).get('/api/v1/audit/verify').expect(200);
+        } finally {
+          hashSpy.mockRestore();
+        }
+      });
     });
   });
 });

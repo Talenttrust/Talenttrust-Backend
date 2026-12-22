@@ -36,7 +36,7 @@ describe('contract list pagination, sorting and filters', () => {
   it('default response returns data with newest 20', async () => {
     const store = steppedStore();
     makeContracts(store, 25);
-    const app = createApp(store);
+    const app = createApp({ store });
     const res = await request(app).get('/api/v1/contracts');
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.data)).toBe(true);
@@ -54,7 +54,7 @@ describe('contract list pagination, sorting and filters', () => {
   it('paginates 25 contracts with limit=10 via cursors, no duplicates or gaps', async () => {
     const store = steppedStore();
     makeContracts(store, 25);
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const allIds: number[] = [];
     let cursor: string | undefined;
@@ -78,12 +78,12 @@ describe('contract list pagination, sorting and filters', () => {
   it('supports every sort option with totalAmount tie-break by id', async () => {
     const store = new EscrowStore();
     // same totalAmount (100) for ids 1..5 to force tie-break by id, plus distinct amounts
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 1
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 2
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 3
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] }); // id 4
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 50 }] }); // id 5
-    const app = createApp(store);
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 1
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 2
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 3
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] }); // id 4
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 50 }] }); // id 5
+    const app = createApp({ store });
 
     const sorts: string[] = ['createdAt', '-createdAt', 'updatedAt', '-updatedAt', 'totalAmount', '-totalAmount'];
     for (const sort of sorts) {
@@ -99,9 +99,9 @@ describe('contract list pagination, sorting and filters', () => {
   it('filters by status alone and combined', async () => {
     const store = steppedStore();
     makeContracts(store, 3); // ids 1..3 Created
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 4 Created
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 4 Created
     // fund one to make it Funded
-    const app = createApp(store);
+    const app = createApp({ store });
     await request(app).post('/api/v1/contracts/4/deposit').send({ amount: 100 });
 
     const byCreated = await request(app).get('/api/v1/contracts?status=Created');
@@ -124,16 +124,16 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('filters by party and role (role requires party)', async () => {
     const store = new EscrowStore();
-    store.create({ client: 'CLIENT-A', freelancer: 'FREELANCER-B', milestones: [{ amount: 100 }] });
-    store.create({ client: 'CLIENT-C', freelancer: 'FREELANCER-B', milestones: [{ amount: 100 }] });
-    store.create({ client: 'CLIENT-A', freelancer: 'FREELANCER-D', milestones: [{ amount: 100 }] });
-    const app = createApp(store);
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK6XNB', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALBA2C', milestones: [{ amount: 100 }] });
+    const app = createApp({ store });
 
-    const party = await request(app).get('/api/v1/contracts?party=CLIENT-A');
+    const party = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B');
     expect(party.status).toBe(200);
     expect(party.body.data.length).toBe(2);
 
-    const roleClient = await request(app).get('/api/v1/contracts?party=FREELANCER-B&role=freelancer');
+    const roleClient = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR&role=freelancer');
     expect(roleClient.status).toBe(200);
     expect(roleClient.body.data.length).toBe(2);
 
@@ -141,20 +141,20 @@ describe('contract list pagination, sorting and filters', () => {
     expect(roleWithoutParty.status).toBe(400);
     expect(roleWithoutParty.body.error).toBe('invalid_query');
 
-    const invalidRole = await request(app).get('/api/v1/contracts?party=CLIENT-A&role=admin');
+    const invalidRole = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B&role=admin');
     expect(invalidRole.status).toBe(400);
   });
 
   it('filters by token and createdAfter/createdBefore', async () => {
     const store = new EscrowStore();
-    store.create({ client: 'GA', freelancer: 'GB', token: 'XLM', milestones: [{ amount: 100 }] });
-    store.create({ client: 'GA', freelancer: 'GB', token: 'USDC', milestones: [{ amount: 100 }] });
-    const app = createApp(store);
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: 'XLM', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ', milestones: [{ amount: 100 }] });
+    const app = createApp({ store });
 
-    const byToken = await request(app).get('/api/v1/contracts?token=USDC');
+    const byToken = await request(app).get('/api/v1/contracts?token=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ');
     expect(byToken.status).toBe(200);
     expect(byToken.body.data.length).toBe(1);
-    expect(byToken.body.data[0].token).toBe('USDC');
+    expect(byToken.body.data[0].token).toBe('CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ');
 
     const now = new Date().toISOString();
     const future = new Date(Date.now() + 10000).toISOString();
@@ -167,8 +167,36 @@ describe('contract list pagination, sorting and filters', () => {
     expect(beforeAll.body.data.length).toBe(2);
   });
 
+  it('validates and normalizes createdAfter/createdBefore ISO dates', async () => {
+    const store = new EscrowStore(() => new Date('2023-12-31T23:00:00.000Z'));
+    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+    const app = createApp(store);
+
+    for (const value of ['yesterday', '2024-1-5', '2024-02-30']) {
+      const invalid = await request(app).get(`/api/v1/contracts?createdAfter=${encodeURIComponent(value)}`);
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.error).toBe('invalid_query');
+    }
+
+    const dateOnly = await request(app).get('/api/v1/contracts?createdAfter=2023-12-31');
+    expect(dateOnly.status).toBe(200);
+    expect(dateOnly.body.data).toHaveLength(1);
+
+    const offset = await request(app).get(
+      `/api/v1/contracts?createdAfter=${encodeURIComponent('2024-01-01T00:00:00+02:00')}`,
+    );
+    expect(offset.status).toBe(200);
+    expect(offset.body.data).toHaveLength(1);
+
+    const reversed = await request(app).get(
+      `/api/v1/contracts?createdAfter=${encodeURIComponent('2024-01-02')}&createdBefore=${encodeURIComponent('2024-01-01')}`,
+    );
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error).toBe('invalid_query');
+  });
+
   it('rejects limit=0 and limit=101', async () => {
-    const app = createApp(new EscrowStore().seed());
+    const app = createApp({ store: new EscrowStore().seed() });
     const zero = await request(app).get('/api/v1/contracts?limit=0');
     expect(zero.status).toBe(400);
     expect(zero.body.error).toBe('invalid_query');
@@ -180,7 +208,7 @@ describe('contract list pagination, sorting and filters', () => {
   it('rejects tampered cursor', async () => {
     const store = steppedStore();
     makeContracts(store, 25);
-    const app = createApp(store);
+    const app = createApp({ store });
     const first = await request(app).get('/api/v1/contracts?limit=1');
     expect(first.status).toBe(200);
     const cursor = first.body.page.nextCursor;
@@ -195,7 +223,7 @@ describe('contract list pagination, sorting and filters', () => {
   it('rejects cursor reused with a different sort', async () => {
     const store = steppedStore();
     makeContracts(store, 25);
-    const app = createApp(store);
+    const app = createApp({ store });
     const first = await request(app).get('/api/v1/contracts?limit=5&sort=-createdAt');
     const cursor = first.body.page.nextCursor;
     const res = await request(app)
@@ -207,11 +235,11 @@ describe('contract list pagination, sorting and filters', () => {
   it('does not duplicate items when a contract is created between pages (sort=createdAt)', async () => {
     const store = steppedStore();
     makeContracts(store, 10);
-    const app = createApp(store);
+    const app = createApp({ store });
     const first = await request(app).get('/api/v1/contracts?limit=5&sort=createdAt');
     const cursor = first.body.page.nextCursor;
     // create a new contract between fetches
-    store.create({ client: 'GX', freelancer: 'GY', milestones: [{ amount: 1 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALDISS', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALFQLC', milestones: [{ amount: 1 }] });
     const second = await request(app)
       .get(`/api/v1/contracts?limit=5&sort=createdAt&cursor=${encodeURIComponent(cursor as string)}`);
     expect(second.status).toBe(200);
@@ -222,10 +250,10 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('filters by title substring q (case-insensitive and trimmed)', async () => {
     const store = steppedStore();
-    store.create({ title: 'Landing page redesign', client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
-    store.create({ title: 'Smart contract audit', client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] });
-    store.create({ title: 'Mobile UI DESIGN system', client: 'GA', freelancer: 'GB', milestones: [{ amount: 150 }] });
-    const app = createApp(store);
+    store.create({ title: 'Landing page redesign', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
+    store.create({ title: 'Smart contract audit', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] });
+    store.create({ title: 'Mobile UI DESIGN system', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 150 }] });
+    const app = createApp({ store });
 
     const res = await request(app).get('/api/v1/contracts?q=design');
     expect(res.status).toBe(200);
@@ -248,10 +276,10 @@ describe('contract list pagination, sorting and filters', () => {
   it('paginates filtered q results with stable pages and cursors', async () => {
     const store = steppedStore();
     for (let i = 1; i <= 5; i++) {
-      store.create({ title: `Design milestone ${i}`, client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
-      store.create({ title: `Backend task ${i}`, client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+      store.create({ title: `Design milestone ${i}`, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
+      store.create({ title: `Backend task ${i}`, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
     }
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const collected: string[] = [];
     let cursor: string | undefined;
@@ -275,8 +303,8 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('includes q in the list ETag query string', async () => {
     const store = steppedStore();
-    store.create({ title: 'Landing page redesign', client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
-    const app = createApp(store);
+    store.create({ title: 'Landing page redesign', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
+    const app = createApp({ store });
 
     const a = await request(app).get('/api/v1/contracts?q=design').expect(200);
     const b = await request(app).get('/api/v1/contracts?q=landing').expect(200);
@@ -292,7 +320,7 @@ describe('contract list pagination, sorting and filters', () => {
     ['whitespace-only', '   '],
     ['overlong (65 chars)', 'a'.repeat(65)],
   ])('rejects %s q with 400 invalid_query', async (_label, value) => {
-    const app = createApp(new EscrowStore().seed());
+    const app = createApp({ store: new EscrowStore().seed() });
     const res = await request(app).get(`/api/v1/contracts?q=${encodeURIComponent(value)}`);
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_query');
@@ -319,8 +347,8 @@ describe('pagination cursor signing secret', () => {
 
     const store = steppedStore();
     makeContracts(store, 10);
-    const app1 = createApp(store);
-    const app2 = createApp(store);
+    const app1 = createApp({ store });
+    const app2 = createApp({ store });
 
     const first = await fetchPage(app1, 5);
     expect(first.status).toBe(200);
@@ -340,23 +368,50 @@ describe('pagination cursor signing secret', () => {
     expect(tampered.body.error).toBe('invalid_cursor');
   });
 
+  it('uses the configured cursor secret for timeline pagination across apps', async () => {
+    delete process.env.CURSOR_SECRET;
+
+    const store = new EscrowStore();
+    const contract = store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+    store.deposit(contract.id, 100);
+
+    const app1 = createApp({ store, authSecret: 'shared-auth-secret-for-timeline-cursors' });
+    const app2 = createApp({ store, authSecret: 'shared-auth-secret-for-timeline-cursors' });
+    const app3 = createApp({ store, authSecret: 'different-auth-secret-for-timeline-cursors' });
+
+    const first = await request(app1).get(`/api/v1/contracts/${contract.id}/timeline?limit=1`);
+    expect(first.status).toBe(200);
+    const cursor = first.body.page.nextCursor as string;
+    expect(cursor).toBeTruthy();
+
+    const sharedSecretPage = await request(app2)
+      .get(`/api/v1/contracts/${contract.id}/timeline?limit=1&cursor=${encodeURIComponent(cursor)}`);
+    expect(sharedSecretPage.status).toBe(200);
+    expect(sharedSecretPage.body.data).toHaveLength(1);
+
+    const differentSecretPage = await request(app3)
+      .get(`/api/v1/contracts/${contract.id}/timeline?limit=1&cursor=${encodeURIComponent(cursor)}`);
+    expect(differentSecretPage.status).toBe(400);
+    expect(differentSecretPage.body.error).toBe('invalid_cursor');
+  });
+
   it('gives explicit CURSOR_SECRET precedence over AUTH_SECRET', async () => {
     const store = steppedStore();
     makeContracts(store, 10);
 
     process.env.AUTH_SECRET = 'auth-secret-a';
     process.env.CURSOR_SECRET = 'explicit-cursor-secret';
-    const app1 = createApp(store);
+    const app1 = createApp({ store });
 
     // Different AUTH_SECRET, same explicit CURSOR_SECRET -> accepted
     process.env.AUTH_SECRET = 'auth-secret-b';
     process.env.CURSOR_SECRET = 'explicit-cursor-secret';
-    const app2 = createApp(store);
+    const app2 = createApp({ store });
 
     // Same AUTH_SECRET as app1, no CURSOR_SECRET -> rejected (proves CURSOR_SECRET took precedence)
     process.env.AUTH_SECRET = 'auth-secret-a';
     delete process.env.CURSOR_SECRET;
-    const app3 = createApp(store);
+    const app3 = createApp({ store });
 
     const first = await fetchPage(app1, 5);
     expect(first.status).toBe(200);

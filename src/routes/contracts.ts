@@ -8,9 +8,13 @@ import { validate } from '../validation/middleware';
 import {
   CancelBody,
   CreateContractBody,
+  CreateReviewBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   MilestoneReleaseParams,
   RateBody,
@@ -24,6 +28,7 @@ import {
   getContractEtag,
   getContractsListEtag,
   id,
+  isValidStellarAddress,
   jsonObjectBody,
   parseFields,
   parseFilters,
@@ -57,6 +62,7 @@ export interface ContractsRouterDeps {
   store: EscrowStore;
   eventStore: EventStore;
   chainReader: ChainReader;
+  allowChainRead: (req: Request, res: Response) => void;
   requireAuth: RequestHandler;
   requireNotPaused: RequestHandler;
   requireResolveKey: RequestHandler;
@@ -91,7 +97,7 @@ const auditDetailFields: Record<AuditAction, readonly string[]> = {
   resolve: ['freelancerBps', 'toFreelancer', 'toClient', 'toFreelancerUnits', 'toClientUnits'],
   cancel: [],
   rate: ['rating'],
-  edit: ['revision'],
+  edit: ['revision', 'changedFields'],
   extend_deadline: ['newDeadline'],
   withdraw: [],
   expire: ['expiredAt', 'refundableAmountUnits'],
@@ -103,6 +109,8 @@ function safeFields(source: Record<string, unknown>, fields: readonly string[]):
     const value = source[field];
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       safe[field] = value;
+    } else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+      safe[field] = [...value];
     }
   }
   return safe;
@@ -214,6 +222,9 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
         if (as !== undefined && (typeof as !== 'string' || !as.trim())) {
           throw new HttpError(400, 'invalid_actor', 'as must be a non-empty address string');
         }
+        if (as !== undefined && !isValidStellarAddress(as)) {
+          throw new HttpError(400, 'invalid_address', 'as must be a valid Stellar public key (G...)');
+        }
         return store.allowedActions(contractId, as as string | undefined);
       }),
     );
@@ -282,9 +293,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     router.patch(
       '/contracts/:id',
       requireAuth,
+      v({ params: IdParam, body: EditContractBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.edit(id(req), { ...(req.body ?? {}), client: clientOf(req) }));
+        const updated = audited(req, () => store.edit(Number(req.params.id), { ...req.body, client: clientOf(req) }));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -302,9 +314,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/extend-deadline',
       requireAuth,
+      v({ params: IdParam, body: ExtendDeadlineBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.extendDeadline(id(req), clientOf(req), req.body?.fundingDeadline));
+        const updated = audited(req, () => store.extendDeadline(Number(req.params.id), clientOf(req), req.body.fundingDeadline));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -396,21 +409,35 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/reviews',
       requireAuth,
+      v({ params: IdParam, body: CreateReviewBody }),
       w((req, res) => {
-        const body = req.body ?? {};
+        const body = req.body;
         const caller = callerOf(req);
         if (caller !== undefined && body.reviewer !== undefined && body.reviewer !== caller) {
           throw new HttpError(403, 'forbidden', 'reviewer must match the authenticated address');
         }
-        res.status(201).json(store.createReview(id(req), caller === undefined ? body : { ...body, reviewer: caller }));
+        res.status(201).json(store.createReview(Number(req.params.id), caller === undefined ? body : { ...body, reviewer: caller }));
       }),
     );
     postObjectBody(
       '/contracts/:id/link',
-      w(async (req) => publicContract(await store.linkEscrow(id(req), req.body?.escrowId, chainReader))),
+      requireAuth,
+      (req, res, next) => {
+        deps.allowChainRead(req, res);
+        next();
+      },
+      w(async (req) =>
+        publicContract(await store.linkEscrow(id(req), req.body?.escrowId, chainReader, callerOf(req))),
+      ),
+      v({ params: IdParam, body: LinkEscrowBody }),
+      w(async (req) => publicContract(await store.linkEscrow(Number(req.params.id), req.body.escrowId, chainReader))),
     );
     router.get(
       '/contracts/:id/parity',
+      (req, res, next) => {
+        deps.allowChainRead(req, res);
+        next();
+      },
       w(async (req) => store.checkParity(id(req), chainReader)),
     );
   };
@@ -445,26 +472,41 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
         const contractId = id(req);
         const contract = store.get(contractId);
         const limit = parseLimit(req.query.limit);
-        const cursor = parseCursorParam(req.query.cursor, 'timeline');
+        const cursor = parseCursorParam(req.query.cursor, 'timeline', deps.cursorSecret);
         const after = cursor ? parseTimelinePosition(cursor.lastValue) : undefined;
         if (cursor && cursor.lastId !== contractId) {
           throw new HttpError(400, 'invalid_cursor', 'cursor does not match contract');
         }
 
-        const records = store.audit.getContractHistory(contractId).data.map(auditTimelineRecord);
+        // Read at most limit + 1 records from each source after the cursor, then
+        // merge them. A record past that bound in its own source cannot reach the
+        // first limit + 1 merged records, so no source needs a full scan.
+        const sourceLimit = limit + 1;
+        const compareToPosition = (record: TimelinePosition) => (after ? compareTimeline(record, after) : 1);
+        const records: TimelineRecord[] = store.audit
+          .getContractHistoryAfter(contractId, sourceLimit, (entry) => compareToPosition(auditTimelineRecord(entry)))
+          .map(auditTimelineRecord);
         if (contract.chain?.escrowId) {
-          let eventCursor: string | undefined;
-          while (true) {
-            const page = eventStore.query({ escrowId: contract.chain.escrowId, limit: 100, cursor: eventCursor });
-            records.push(...page.data.map(chainTimelineRecord));
-            if (page.data.length < 100) break;
-            eventCursor = page.data[page.data.length - 1].id;
+          const escrowId = contract.chain.escrowId;
+          if (typeof eventStore.getEscrowHistoryAfter === 'function') {
+            const chainEvents = eventStore.getEscrowHistoryAfter(escrowId, sourceLimit, (event) =>
+              compareToPosition(chainTimelineRecord(event)),
+            );
+            records.push(...chainEvents.map(chainTimelineRecord));
+          } else {
+            // Fallback for event stores without the bounded helper.
+            let eventCursor: string | undefined;
+            while (true) {
+              const page = eventStore.query({ escrowId, limit: 100, cursor: eventCursor });
+              records.push(...page.data.map(chainTimelineRecord));
+              if (page.data.length < 100) break;
+              eventCursor = page.data[page.data.length - 1].id;
+            }
           }
         }
 
         records.sort(compareTimeline);
-        const remaining = after ? records.filter((record) => compareTimeline(record, after) > 0) : records;
-        const pageRecords = remaining.slice(0, limit + 1);
+        const pageRecords = records.slice(0, sourceLimit);
         const hasMore = pageRecords.length > limit;
         const data = (hasMore ? pageRecords.slice(0, limit) : pageRecords).map(({ source, type, at, payload }) => ({
           source,
@@ -478,7 +520,7 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
               sort: 'timeline',
               lastValue: JSON.stringify({ at: last.at, source: last.source, id: last.id }),
               lastId: contractId,
-            })
+            }, deps.cursorSecret)
           : null;
 
         return { data, page: { limit, nextCursor, hasMore } };

@@ -29,11 +29,30 @@ function redactHeaders(headers: Record<string, string | string[] | undefined>): 
 }
 
 export function createLogger(opts: { level?: LogLevel; stream?: NodeJS.WriteStream } = {}): Logger {
-  const envLevel = (process.env.LOG_LEVEL || '').toLowerCase() as LogLevel | undefined;
-  const defaultLevel = process.env.NODE_ENV === 'test' ? 'silent' : 'info';
+  const rawEnvLevel = process.env.LOG_LEVEL;
+  const defaultLevel: LogLevel = process.env.NODE_ENV === 'test' ? 'silent' : 'info';
+  const stream = opts.stream ?? process.stdout;
+
+  let envLevel: LogLevel | undefined;
+  if (rawEnvLevel !== undefined && rawEnvLevel.trim() !== '') {
+    const candidate = rawEnvLevel.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(LEVELS, candidate)) {
+      envLevel = candidate as LogLevel;
+    } else {
+      // Unknown value: warn once and fall back to the default.
+      const warnLine: Record<string, unknown> = {
+        ts: new Date().toISOString(),
+        level: 'warn',
+        msg: 'unknown LOG_LEVEL value ignored',
+        value: rawEnvLevel,
+        default: defaultLevel,
+      };
+      stream.write(JSON.stringify(warnLine) + '\n');
+    }
+  }
+
   const level = opts.level ?? envLevel ?? defaultLevel;
   const min = LEVELS[level] ?? LEVELS.info;
-  const stream = opts.stream ?? process.stdout;
 
   const log = (lvl: LogLevel, msg: string, fields: Record<string, unknown> = {}) => {
     if (LEVELS[lvl] < min) return;
