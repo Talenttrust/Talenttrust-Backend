@@ -540,6 +540,7 @@ export class EscrowStore {
       self[method] = (...args: unknown[]) => {
         const contractId = method === 'create' ? undefined : (args[0] as number);
         const before = contractId === undefined ? undefined : this.auditState(contractId);
+        const beforeVersion = contractId === undefined ? undefined : this.contracts.get(contractId)?.version;
         let result: unknown;
         try {
           result = original(...args);
@@ -549,7 +550,14 @@ export class EscrowStore {
         }
         this.mutationRecorder(action, 'ok');
         const affectedId = contractId ?? (result as { id: number }).id;
-        this.recordAudit(action as AuditAction, affectedId, before, args);
+        // Skip audit entry for no-op edits where no contract fields changed (version unchanged).
+        const isNoopEdit =
+          action === 'edit' &&
+          beforeVersion !== undefined &&
+          this.contracts.get(affectedId)?.version === beforeVersion;
+        if (!isNoopEdit) {
+          this.recordAudit(action as AuditAction, affectedId, before, args);
+        }
         this.emitEvent(action, affectedId, args, result);
         return result;
       };
@@ -849,6 +857,10 @@ export class EscrowStore {
       if (JSON.stringify(from) !== JSON.stringify(to)) {
         changes.push({ field: 'milestones', from, to });
       }
+    }
+
+    if (changes.length === 0) {
+      return toPublic(c);
     }
 
     const at = this.nowIso();
