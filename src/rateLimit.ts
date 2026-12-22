@@ -1,507 +1,378 @@
 /**
- * rateLimit.ts — outbound webhook delivery pacing via a token-bucket limiter.
+ * Configurable fixed-window rate limiter for named policies.
  *
- * Provides single-node (in-process Map) or multi-replica (Redis-backed) pacing for outbound webhooks.
- */
-
-import { recordQueueOverflow, recordThrottled } from './webhookMetrics';
-import Redis from 'ioredis';
-import { RateLimitStore } from './lib/rateLimitStore';
-import type { TokenBucketEntry } from './lib/rateLimitStore';
-import { loadWebhookTokenBucketConfig } from './config/rateLimit';
-
-/**
- * Thrown by {@link TokenBucketLimiter.acquireToken} when the per-provider
- * waiter queue has reached its configured maximum depth. Callers should
- * catch this error and route the delivery to the DLQ rather than retrying.
- */
-export class RateLimitQueueFullError extends Error {
-  public readonly code: string;
-  constructor(public readonly providerId: string, maxQueueDepth: number) {
-    super(
-      `Rate-limit queue full for provider "${providerId}": ` +
-        `max depth ${maxQueueDepth} reached. Route to DLQ.`,
-    );
-    this.name = 'RateLimitQueueFullError';
-    this.code = 'RATE_LIMIT_QUEUE_FULL';
-  }
-}
-
-/** Parsed token-bucket configuration for the outbound webhook limiter. */
-export interface RateLimiterConfig {
-  /** Maximum burst capacity; the bucket never holds more than this many tokens. */
-  capacity: number;
-  /** Steady-state token replenishment rate, in tokens per second. */
-  refillRatePerSec: number;
-  /**
-   * Hard cap on the number of pending waiters queued per provider.
-   * When the queue reaches this depth, new acquisitions throw
-   * {@link RateLimitQueueFullError} so the caller can route the
-   * delivery to the DLQ instead of accumulating unbounded memory.
-   */
-  maxQueueDepth: number;
-}
-
-/**
- * Derives a safe, hashed identifier for provider IDs to avoid storing sensitive
- * provider secrets or hostnames in store keys or log entries.
- */
-export function redactId(providerId: string): string {
-  return RateLimitStore.hashKey(providerId);
-}
-
-/**
- * BucketStore — Abstract storage contract for token-bucket rate limiters.
+ * Each policy has its own request budget per window (default 60 s).
+ * The client map is bounded to `maxClients` entries; when it fills, expired
+ * buckets are reclaimed first (swept in chunks), and if still full, either
+ * the lowest-count non-throttled bucket is evicted or new keys are denied
+ * (configurable via `onFull`). Throttled buckets are never evicted before
+ * their window expires.
+ * Counters live in a pluggable async `RateLimitStore`. The default
+ * `MemoryRateLimitStore` is per-process and bounded to `maxClients` entries
+ * per policy; when a policy map fills, the oldest key (insertion order) is
+ * evicted so memory stays constant. A shared store (e.g. Redis) makes the
+ * same budget hold across multiple instances.
  *
- * Allows token replenishment and consumption to be backed by in-process memory
- * or a distributed Redis store for cluster-wide enforcement.
+ * An injectable clock makes the implementation unit-testable without
+ * real timers.
  */
-export interface BucketStore {
-  /**
-   * Retrieve current available token count for a provider.
-   * @param providerId - Raw or hashed provider identifier
-   * @returns Remaining token count or undefined if bucket does not exist
-   */
-  getTokenCount(providerId: string): Promise<number | undefined> | number | undefined;
 
-  /**
-   * Atomically refill and consume 1 token for `providerId` if available.
-   *
-   * Refills accrued tokens up to `capacity` based on elapsed time since last refill,
-   * then decrements 1 token if `tokens >= 1`.
-   *
-   * @param providerId - Raw or hashed provider identifier
-   * @param capacity - Maximum capacity of the token bucket
-   * @param refillRatePerSec - Replenishment rate in tokens per second
-   * @returns `true` if a token was consumed; `false` if insufficient tokens exist.
-   */
-  consumeToken(
-    providerId: string,
-    capacity: number,
-    refillRatePerSec: number,
-  ): Promise<boolean> | boolean;
+export type RateLimitPolicy = 'default' | 'auth' | 'tx' | 'chain';
 
-  /**
-   * Total number of active token buckets tracked by this store.
-   */
-  getSize(): Promise<number> | number;
-
-  /**
-   * Clean up resources and close connections on shutdown.
-   */
-  destroy(): Promise<void> | void;
+export interface RateLimitStoreResult {
+  /** Number of requests seen in the current window, including this one. */
+  count: number;
+  /** Epoch-millisecond timestamp when the current window started. */
+  windowStarted: number;
 }
 
-/**
- * In-process Map-backed token-bucket store.
- * Default store engine when Redis is not configured.
- */
-export class InMemoryBucketStore implements BucketStore {
-  private readonly rateLimitStore: RateLimitStore;
+/** Async counter backend shared by RateLimiter instances when needed. */
+export interface RateLimitStore {
+  increment(key: string, windowMs: number): Promise<RateLimitStoreResult>;
+  /** Optional housekeeping hook for backends that retain expired buckets. */
+  evictStale?(): void | Promise<void>;
+  /** Optional synchronous client count per policy namespace (in-memory stores/tests). */
+  clientCount?(namespace?: string): number;
+}
 
-  constructor(rateLimitStore?: RateLimitStore) {
-    this.rateLimitStore = rateLimitStore ?? new RateLimitStore({ sweepIntervalMs: 0 });
+export interface MemoryRateLimitStoreOptions {
+  /** Maximum number of distinct client keys to track per policy (default 4096). */
+  maxClients?: number;
+  /** Monotonic clock in milliseconds (default Date.now). */
+  now?: () => number;
+}
+
+interface ClientBucket {
+  windowStarted: number;
+  windowMs: number;
+  count: number;
+}
+
+export class MemoryRateLimitStore implements RateLimitStore {
+  private readonly namespaces = new Map<string, Map<string, ClientBucket>>();
+  private readonly maxClients: number;
+  private readonly now: () => number;
+
+  constructor(options: MemoryRateLimitStoreOptions = {}) {
+    this.maxClients = options.maxClients ?? 4096;
+    this.now = options.now ?? Date.now;
   }
 
-  get underlyingStore(): RateLimitStore {
-    return this.rateLimitStore;
+  private splitKey(key: string): { namespace: string; clientKey: string } {
+    const separator = key.indexOf(':');
+    if (separator === -1) return { namespace: '', clientKey: key };
+    return { namespace: key.slice(0, separator), clientKey: key.slice(separator + 1) };
   }
 
-  getTokenCount(providerId: string): number | undefined {
-    const bucket = this.rateLimitStore.getTokenBucket(providerId);
-    if (!bucket) return undefined;
-    return bucket.tokens;
+  private namespaceFor(namespace: string): Map<string, ClientBucket> {
+    let clients = this.namespaces.get(namespace);
+    if (!clients) {
+      clients = new Map();
+      this.namespaces.set(namespace, clients);
+    }
+    return clients;
   }
 
-  consumeToken(providerId: string, capacity: number, refillRatePerSec: number): boolean {
-    let bucket = this.rateLimitStore.getTokenBucket(providerId);
-    const now = Date.now();
-    if (!bucket) {
-      bucket = { tokens: capacity, lastRefillMs: now, queue: [] };
-    } else {
-      const elapsedMs = now - bucket.lastRefillMs;
-      if (elapsedMs > 0) {
-        const refilled = (elapsedMs / 1000) * refillRatePerSec;
-        bucket.tokens = Math.min(capacity, bucket.tokens + refilled);
-        bucket.lastRefillMs = now;
+  async increment(key: string, windowMs: number): Promise<RateLimitStoreResult> {
+    const ts = this.now();
+    const { namespace, clientKey } = this.splitKey(key);
+    const clients = this.namespaceFor(namespace);
+
+    let bucket = clients.get(clientKey);
+    if (!bucket || ts - bucket.windowStarted >= windowMs) {
+      // New window — evict oldest entry if this policy's map is at capacity.
+      if (!bucket && clients.size >= this.maxClients) {
+        clients.delete(clients.keys().next().value as string);
       }
+      bucket = { windowStarted: ts, windowMs, count: 0 };
+      clients.set(clientKey, bucket);
     }
 
-    if (bucket.tokens >= 1) {
-      bucket.tokens -= 1;
-      this.rateLimitStore.setTokenBucket(providerId, bucket);
+    bucket.count += 1;
+    return { count: bucket.count, windowStarted: bucket.windowStarted };
+  }
+
+  /** Evict all buckets whose window has fully expired (called by RateLimiter.evictStale). */
+  evictStale(): void {
+    const ts = this.now();
+    for (const clients of this.namespaces.values()) {
+      for (const [key, bucket] of clients) {
+        if (ts - bucket.windowStarted >= bucket.windowMs) {
+          clients.delete(key);
+        }
+      }
+    }
+  }
+
+  clientCount(namespace?: string): number {
+    if (namespace !== undefined) {
+      return this.namespaces.get(namespace)?.size ?? 0;
+    }
+    let total = 0;
+    for (const clients of this.namespaces.values()) total += clients.size;
+    return total;
+  }
+}
+
+/**
+ * Minimal redis-compatible client surface required by `RedisRateLimitStore`.
+ * No runtime dependency is added; wire an ioredis/node-redis client (or a
+ * test fake) that exposes INCR / PEXPIRE.
+ */
+export interface RedisLikeRateLimitClient {
+  incr(key: string): Promise<number>;
+  pExpire(key: string, milliseconds: number): Promise<unknown>;
+}
+
+export interface RedisRateLimitStoreOptions {
+  /** Key prefix so multiple apps/services can share one Redis database (default "rl"). */
+  prefix?: string;
+  /** Clock used to align the fixed window bucket (default Date.now). */
+  now?: () => number;
+}
+
+/**
+ * Shared-store adapter skeleton: fixed windows use a time-bucket suffix so
+ * INCR is atomic and no distributed lock is needed. The first increment of a
+ * bucket sets its expiry with PEXPIRE.
+ */
+export class RedisRateLimitStore implements RateLimitStore {
+  private readonly prefix: string;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly client: RedisLikeRateLimitClient,
+    options: RedisRateLimitStoreOptions = {},
+  ) {
+    this.prefix = options.prefix ?? 'rl';
+    this.now = options.now ?? Date.now;
+  }
+
+  async increment(key: string, windowMs: number): Promise<RateLimitStoreResult> {
+    const ts = this.now();
+    const bucket = Math.floor(ts / windowMs);
+    const windowStarted = bucket * windowMs;
+    const redisKey = `${this.prefix}:${key}:${bucket}`;
+    const count = await this.client.incr(redisKey);
+    if (count === 1) {
+      await this.client.pExpire(redisKey, windowMs);
+    }
+    return { count, windowStarted };
+  }
+}
+
+export type RateLimitFullStrategy = 'evict-lowest' | 'deny';
+
+export interface RateLimitConfig {
+  /** Requests per window for each policy (0 or negative = unlimited). */
+  limits: Record<RateLimitPolicy, number>;
+  /** Window size in milliseconds (default 60 000). */
+  windowMs?: number;
+  /** Maximum number of distinct client keys to track per policy (default 4096). */
+  maxClients?: number;
+  /**
+   * Strategy when the client map is full and no expired buckets can be reclaimed:
+   * - `'evict-lowest'` (default): evict the active bucket with the lowest count
+   *   strictly below the limit; if all tracked buckets are throttled, deny the new key.
+   * - `'deny'`: deny the new key without evicting any active bucket.
+   */
+  onFull?: RateLimitFullStrategy;
+  /** Monotonic clock in milliseconds (default Date.now). */
+  now?: () => number;
+  /** When false all checks pass regardless of counts (master on/off switch). */
+  enabled?: boolean;
+  /** Counter backend shared across instances (defaults to an in-memory store). */
+  store?: RateLimitStore;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  /** Remaining requests in the current window (after this one is counted). */
+  remaining: number;
+  /** Total limit for the window. */
+  limit: number;
+  /** Epoch-second timestamp when the window resets. */
+  resetAt: number;
+  /** Seconds until the window resets (ceil). */
+  retryAfter: number;
+}
+
+const EVICT_SWEEP_CHUNK = 64;
+
+export class RateLimiter {
+  private readonly enabled: boolean;
+  private readonly windowMs: number;
+  private readonly now: () => number;
+  private readonly limits: Record<RateLimitPolicy, number>;
+  private readonly store: RateLimitStore;
+
+    private readonly onFull: RateLimitFullStrategy = 'evict-lowest',
+  constructor(cfg: RateLimitConfig) {
+    this.enabled = cfg.enabled ?? true;
+    this.windowMs = cfg.windowMs ?? 60_000;
+    this.now = cfg.now ?? Date.now;
+    this.limits = cfg.limits;
+    const maxClients = cfg.maxClients ?? 4096;
+    this.store =
+      cfg.store ??
+      new MemoryRateLimitStore({
+        maxClients,
+        now: this.now,
+      });
+  }
+
+  /**
+   * Check whether `key` is within the budget for `policy`.
+   * When the limiter is disabled every call returns `allowed: true`.
+   * Store errors are allowed to propagate so the caller can fail open and
+   * record observability signals.
+   */
+  async check(policy: RateLimitPolicy, key: string): Promise<RateLimitResult> {
+    const ts = this.now();
+    const resetAt = Math.ceil((ts + this.windowMs) / 1000); // epoch-s, pessimistic
+    const maxRequests = this.limits[policy];
+
+    if (!this.enabled || maxRequests <= 0) {
+      return { allowed: true, remaining: Infinity, limit: Infinity, resetAt, retryAfter: 0 };
+    }
+
+      // New window — reclaim expired buckets first, then apply onFull strategy if still at capacity
+        if (!this.makeRoom(ts)) {
+          return {
+            allowed: false,
+            remaining: 0,
+            limit: this.maxRequests,
+            resetAt,
+            retryAfter: Math.min(
+              Math.ceil(this.windowMs / 1000),
+              Math.max(1, resetAt - Math.floor(ts / 1000)),
+            ),
+          };
+        }
+    const { count, windowStarted } = await this.store.increment(`${policy}:${key}`, this.windowMs);
+    const windowResetAt = Math.ceil((windowStarted + this.windowMs) / 1000);
+
+    if (count > maxRequests) {
+      return {
+        allowed: false,
+        remaining: 0,
+        limit: maxRequests,
+        resetAt: windowResetAt,
+        // Clamp to windowMs / 1000 so the value never exceeds the configured window.
+        retryAfter: Math.min(
+          Math.ceil(this.windowMs / 1000),
+          Math.max(1, windowResetAt - Math.floor(ts / 1000)),
+        ),
+      };
+    }
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxRequests - count),
+      limit: maxRequests,
+      resetAt: windowResetAt,
+      retryAfter: 0,
+    };
+  }
+
+  /**
+   * Free at least one slot in `this.clients`.
+   * 1. Reclaim expired buckets in chunks (amortized) so expired entries are
+   *    always removed before any live bucket.
+   * 2. If still at capacity, apply `onFull`:
+   *    - `'deny'`: refuse the new key.
+   *    - `'evict-lowest'`: evict the active bucket with the lowest count
+   *      strictly below `maxRequests`; never evict a throttled bucket.
+   * Returns `true` if a slot is available, `false` if the new key must be denied.
+   */
+  private makeRoom(ts: number): boolean {
+    let reclaimed = 0;
+    let scanned = 0;
+    for (const [k, b] of this.clients) {
+      if (ts - b.windowStarted >= this.windowMs) {
+        this.clients.delete(k);
+        reclaimed += 1;
+      }
+      scanned += 1;
+      if (reclaimed > 0 && scanned % EVICT_SWEEP_CHUNK === 0) {
+        break;
+      }
+    }
+    if (this.clients.size < this.maxClients) {
       return true;
     }
 
-    this.rateLimitStore.setTokenBucket(providerId, bucket);
+    if (this.onFull === 'deny') {
+      return false;
+    }
+
+    let lowestKey: string | undefined;
+    let lowestCount = this.maxRequests;
+    for (const [k, b] of this.clients) {
+      if (b.count < lowestCount) {
+        lowestCount = b.count;
+        lowestKey = k;
+        if (lowestCount === 0) {
+          break;
+        }
+      }
+    }
+
+    if (lowestKey !== undefined) {
+      this.clients.delete(lowestKey);
+      return true;
+    }
+
+    // Every tracked bucket is at or over its limit — never evict throttled keys.
     return false;
   }
 
-  getSize(): number {
-    return this.rateLimitStore.tokenBucketSize;
+    const onFull = cfg.onFull ?? 'evict-lowest';
+        new PolicyLimiter(cfg.limits[name], this.windowMs, maxClients, this.now, onFull),
+  /** Remove expired buckets across all policies (call periodically if desired). */
+  evictStale(): void {
+    void this.store.evictStale?.();
   }
 
-  destroy(): void {
-    this.rateLimitStore.destroy();
-  }
-}
-
-/** Lua script for atomic token refill and consumption in Redis */
-const CONSUME_LUA_SCRIPT = `
-local key = KEYS[1]
-local capacity = tonumber(ARGV[1])
-local refillRate = tonumber(ARGV[2])
-local now = tonumber(ARGV[3])
-local requested = tonumber(ARGV[4])
-
-local bucket = redis.call('HMGET', key, 'tokens', 'last_refill')
-local tokens = tonumber(bucket[1])
-local lastRefill = tonumber(bucket[2])
-
-if not tokens or not lastRefill then
-  tokens = capacity
-  lastRefill = now
-else
-  local elapsedMs = now - lastRefill
-  if elapsedMs > 0 then
-    local refilled = (elapsedMs / 1000.0) * refillRate
-    tokens = math.min(capacity, tokens + refilled)
-    lastRefill = now
-  end
-end
-
-local consumed = 0
-if tokens >= requested then
-  tokens = tokens - requested
-  consumed = 1
-end
-
-redis.call('HMSET', key, 'tokens', tokens, 'last_refill', lastRefill)
-local ttl = math.max(60, math.ceil((capacity / refillRate) * 2))
-redis.call('EXPIRE', key, ttl)
-
-return { consumed, tokens }
-`;
-
-/** Options for configuring a RedisBucketStore */
-export interface RedisBucketStoreOptions {
-  redisUrl?: string;
-  redisClient?: any;
-  keyPrefix?: string;
-}
-
-/**
- * Distributed Redis-backed token bucket store.
- * Performs atomic token consumption via Lua scripting across multi-replica nodes.
- * Gracefully falls back to an in-process memory store if Redis is unavailable or fails.
- */
-export class RedisBucketStore implements BucketStore {
-  private readonly redis: any;
-  private readonly keyPrefix: string;
-  private readonly fallbackStore: InMemoryBucketStore;
-  private isConnected = true;
-
-  constructor(options: RedisBucketStoreOptions = {}) {
-    this.keyPrefix = options.keyPrefix ?? 'rate_limit:bucket:';
-    this.fallbackStore = new InMemoryBucketStore();
-
-    if (options.redisClient) {
-      this.redis = options.redisClient;
-    } else if (options.redisUrl) {
-      this.redis = new Redis(options.redisUrl);
-    } else {
-      this.redis = new Redis();
-    }
-
-    if (typeof this.redis.on === 'function') {
-      this.redis.on('error', (err: Error) => {
-        console.warn(`[rateLimit] Redis store error, using in-memory fallback: ${err.message}`);
-        this.isConnected = false;
-      });
-      this.redis.on('connect', () => {
-        this.isConnected = true;
-      });
-    }
-  }
-
-  private getKey(providerId: string): string {
-    return `${this.keyPrefix}${redactId(providerId)}`;
-  }
-
-  async getTokenCount(providerId: string): Promise<number | undefined> {
-    if (!this.isConnected) {
-      return this.fallbackStore.getTokenCount(providerId);
-    }
-    try {
-      const key = this.getKey(providerId);
-      const res = await this.redis.hmget(key, 'tokens', 'last_refill');
-      if (!res || !res[0]) return undefined;
-      return parseFloat(res[0]);
-    } catch (err: any) {
-      console.warn(`[rateLimit] Redis getTokenCount failed, falling back to memory: ${err.message}`);
-      return this.fallbackStore.getTokenCount(providerId);
-    }
-  }
-
-  async consumeToken(
-    providerId: string,
-    capacity: number,
-    refillRatePerSec: number,
-  ): Promise<boolean> {
-    if (!this.isConnected) {
-      return this.fallbackStore.consumeToken(providerId, capacity, refillRatePerSec);
-    }
-    try {
-      const key = this.getKey(providerId);
-      const now = Date.now();
-
-      let result: any;
-      if (typeof this.redis.eval === 'function') {
-        result = await this.redis.eval(
-          CONSUME_LUA_SCRIPT,
-          1,
-          key,
-          capacity.toString(),
-          refillRatePerSec.toString(),
-          now.toString(),
-          '1',
-        );
-      } else {
-        return this.fallbackStore.consumeToken(providerId, capacity, refillRatePerSec);
-      }
-
-      const consumed = Array.isArray(result) ? Number(result[0]) : Number(result);
-      return consumed === 1;
-    } catch (err: any) {
-      console.warn(`[rateLimit] Redis consumeToken failed, falling back to memory: ${err.message}`);
-      return this.fallbackStore.consumeToken(providerId, capacity, refillRatePerSec);
-    }
-  }
-
-  async getSize(): Promise<number> {
-    if (!this.isConnected) {
-      return this.fallbackStore.getSize();
-    }
-    try {
-      const keys = await this.redis.keys(`${this.keyPrefix}*`);
-      return keys.length;
-    } catch {
-      return this.fallbackStore.getSize();
-    }
-  }
-
-  async destroy(): Promise<void> {
-    this.fallbackStore.destroy();
-    if (this.redis && typeof this.redis.quit === 'function') {
-      try {
-        await this.redis.quit();
-      } catch {
-        // Ignore disconnect errors
-      }
-    }
+  /** Number of tracked clients for a policy (useful in tests). */
+  clientCount(policy: RateLimitPolicy): number {
+    return this.store.clientCount?.(policy) ?? 0;
   }
 }
 
 /**
- * Creates a BucketStore based on application configuration.
- * Selected via `RATE_LIMIT_STORE_TYPE` ('memory' | 'redis') in process.env.
+ * Build a RateLimiter from the application environment.
+ *
+ * Environment variables:
+ *   RATE_LIMIT_ENABLED          "false" to disable globally (default true)
+ *   RATE_LIMIT_DEFAULT_PER_MIN  default policy (default 120)
+ *   RATE_LIMIT_AUTH_PER_MIN     auth/token policy (default 20)
+ *   RATE_LIMIT_TX_PER_MIN       tx/build + tx/submit policy (default 60)
+ *
+ * The chain policy always reads from CHAIN_RATE_LIMIT_PER_MIN (default 60) so
+ * the existing ChainRateLimiter behaviour is preserved.
  */
-export function createBucketStore(
-  env: NodeJS.ProcessEnv = process.env,
-  customRedisClient?: any,
-): BucketStore {
-  const storeType = env.RATE_LIMIT_STORE_TYPE ?? (env.REDIS_URL ? 'redis' : 'memory');
+export function createRateLimiterFromEnv(overrides?: Partial<RateLimitConfig>): RateLimiter {
+  const enabled = process.env.RATE_LIMIT_ENABLED !== 'false';
+  const parseLimit = (name: string, fallback: number): number => {
+    const raw = process.env[name];
+    if (!raw || raw.trim() === '') return fallback;
+    const n = Number(raw.trim());
+    if (!Number.isInteger(n) || n < 0) throw new Error(`Invalid ${name}: "${raw}". Must be a non-negative integer.`);
+    return n;
+  };
 
-  if (storeType === 'redis' || customRedisClient) {
-    return new RedisBucketStore({
-      redisUrl: env.REDIS_URL,
-      redisClient: customRedisClient,
-      keyPrefix: env.REDIS_KEY_PREFIX,
-    });
-  }
-
-  return new InMemoryBucketStore();
-}
-
-/**
- * Reads token-bucket defaults from the centralized rate-limit configuration.
- */
-export function loadRateLimiterConfig(env: NodeJS.ProcessEnv = process.env): RateLimiterConfig {
-  const { capacity, refillRatePerSec, maxQueueDepth } = loadWebhookTokenBucketConfig(env);
-  return { capacity, refillRatePerSec, maxQueueDepth };
-}
-
-/**
- * Per-provider token-bucket limiter backed by a {@link BucketStore}.
- */
-export class TokenBucketLimiter {
-  private readonly capacity: number;
-  private readonly refillRatePerSec: number;
-  private readonly maxQueueDepth: number;
-  private readonly store: BucketStore;
-  private readonly rateLimitStore?: RateLimitStore;
-  private readonly queues = new Map<string, Array<() => void>>();
-  /** Active drain timers keyed by provider id. */
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  constructor(config: RateLimiterConfig, store?: BucketStore | RateLimitStore) {
-    this.capacity = config.capacity;
-    this.refillRatePerSec = config.refillRatePerSec;
-    this.maxQueueDepth = config.maxQueueDepth;
-    if (store instanceof RateLimitStore) {
-      this.rateLimitStore = store;
-      this.store = new InMemoryBucketStore(store);
-    } else {
-      const bucketStore = store ?? new InMemoryBucketStore();
-      this.store = bucketStore;
-      this.rateLimitStore =
-        bucketStore instanceof InMemoryBucketStore
-          ? bucketStore.underlyingStore
-          : undefined;
-    }
-  }
-
-  /**
-   * Acquire a single token for `providerId`, resolving immediately when one is
-   * available or once one refills. Enqueued waiters resolve in FIFO order.
-   */
-  acquireToken(providerId: string): Promise<void> {
-    const queue = this.getOrCreateQueue(providerId);
-
-    if (queue.length === 0) {
-      const consumedResult = this.store.consumeToken(
-        providerId,
-        this.capacity,
-        this.refillRatePerSec,
-      );
-
-      if (consumedResult === true) {
-        this.syncLegacyStoreQueue(providerId, queue);
-        return Promise.resolve();
-      }
-
-      if (consumedResult instanceof Promise) {
-        let resolveWaiter!: () => void;
-        const waiterPromise = new Promise<void>((res) => {
-          resolveWaiter = res;
-        });
-
-        queue.push(resolveWaiter);
-        this.syncLegacyStoreQueue(providerId, queue);
-
-        consumedResult
-          .then((consumed) => {
-            if (consumed) {
-              const idx = queue.indexOf(resolveWaiter);
-              if (idx !== -1) queue.splice(idx, 1);
-              this.syncLegacyStoreQueue(providerId, queue);
-              resolveWaiter();
-            } else {
-              recordThrottled(providerId);
-              this.scheduleDrain(providerId);
-            }
-          })
-          .catch(() => {
-            recordThrottled(providerId);
-            this.scheduleDrain(providerId);
-          });
-
-        return waiterPromise;
-      }
-    }
-
-    if (queue.length >= this.maxQueueDepth) {
-      recordQueueOverflow();
-      return Promise.reject(
-        new RateLimitQueueFullError(providerId, this.maxQueueDepth),
-      );
-    }
-
-    return new Promise<void>((resolve) => {
-      queue.push(resolve);
-      this.syncLegacyStoreQueue(providerId, queue);
-      recordThrottled(providerId);
-      this.scheduleDrain(providerId);
-    });
-  }
-
-  /** Number of callers currently queued in this process for `providerId`. */
-  getQueueDepth(providerId: string): number {
-    return this.queues.get(providerId)?.length ?? 0;
-  }
-
-  /** Retrieve remaining token count for `providerId`. */
-  async getTokenCount(providerId: string): Promise<number | undefined> {
-    return this.store.getTokenCount(providerId);
-  }
-
-  private getOrCreateQueue(providerId: string): Array<() => void> {
-    let queue = this.queues.get(providerId);
-    if (!queue) {
-      queue = [];
-      this.queues.set(providerId, queue);
-    }
-    return queue;
-  }
-
-  private syncLegacyStoreQueue(providerId: string, queue: Array<() => void>): void {
-    if (!this.legacyStore) return;
-    let bucket = this.legacyStore.getTokenBucket(providerId);
-    if (!bucket) {
-      const tokens = this.store.getTokenCount(providerId) ?? this.capacity;
-      const count = typeof tokens === 'number' ? tokens : this.capacity;
-      bucket = { tokens: count, lastRefillMs: Date.now(), queue };
-    } else {
-      bucket.queue = queue;
-    }
-    this.legacyStore.setTokenBucket(providerId, bucket);
-  }
-
-  private scheduleDrain(providerId: string): void {
-    if (this.timers.has(providerId)) return;
-    const delayMs = Math.max(1, Math.ceil(1000 / this.refillRatePerSec));
-    const timer = setTimeout(() => {
-      this.timers.delete(providerId);
-      this.drain(providerId);
-    }, delayMs);
-    if (typeof timer.unref === 'function') timer.unref();
-    this.timers.set(providerId, timer);
-  }
-
-  private drain(providerId: string): void {
-    const queue = this.queues.get(providerId);
-    if (!queue || queue.length === 0) return;
-
-    while (queue.length > 0) {
-      const consumed = this.store.consumeToken(
-        providerId,
-        this.capacity,
-        this.refillRatePerSec,
-      );
-      if (consumed instanceof Promise) {
-        void consumed
-          .then((didConsume) => {
-            if (didConsume) {
-              const resolve = queue.shift();
-              this.syncLegacyStoreQueue(providerId, queue);
-              resolve?.();
-            }
-            if (queue.length > 0) this.scheduleDrain(providerId);
-          })
-          .catch(() => {
-            if (queue.length > 0) this.scheduleDrain(providerId);
-          });
-        return;
-      }
-      if (!consumed) break;
-
-      const resolve = queue.shift();
-      this.syncLegacyStoreQueue(providerId, queue);
-      resolve?.();
-    }
-
-    if (queue.length > 0) {
-      this.scheduleDrain(providerId);
-    }
-  }
+  return new RateLimiter({
+    enabled,
+    windowMs: 60_000,
+    maxClients: 4096,
+    ...overrides,
+    limits: {
+      default: parseLimit('RATE_LIMIT_DEFAULT_PER_MIN', 120),
+      auth: parseLimit('RATE_LIMIT_AUTH_PER_MIN', 20),
+      tx: parseLimit('RATE_LIMIT_TX_PER_MIN', 60),
+      chain: parseLimit('RATE_LIMIT_CHAIN_PER_MIN', 60),
+      ...overrides?.limits,
+    },
+  });
 }

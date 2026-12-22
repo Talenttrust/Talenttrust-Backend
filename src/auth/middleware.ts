@@ -1,24 +1,65 @@
-import { Response, NextFunction } from 'express';
-import { Resource, Action } from './roles';
-import { AuthenticatedRequest } from './authenticate';
-import { isAllowed } from './authorize';
-import { getContext, requestContextStorage } from '../context';
+/**
+ * @module auth/middleware
+ * @description Express middleware for wallet-auth JWTs on mutating routes.
+ * On success, `req.auth` is populated with the caller's Stellar address; on
+ * failure a 401 `unauthorized` error with a `WWW-Authenticate: Bearer`
+ * challenge is returned (through the app error handler, so the body carries
+ * `requestId`).
+ */
 
-export function requirePermission(resource: Resource, action: Action) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    if (!req.user) {
-      res.status(401).json({ error: 'Not authenticated' });
-      return;
-    }
-    const user = req.user;
-    const current = getContext() ?? {};
-    const enriched = { ...current, actorId: user.id };
-    requestContextStorage.run(enriched, () => {
-      if (!isAllowed(user.role, resource, action)) {
-        res.status(403).json({ error: 'Forbidden: insufficient permissions' });
-        return;
-      }
+import type { Request, Response, NextFunction } from 'express';
+import { HttpError } from '../amount-error';
+import { verifyWalletToken } from './jwt';
+import type { AuthStateStore, TokenRevocationList } from './revocation';
+
+/** Augmented Express request with the authenticated wallet address. */
+export interface WalletAuth {
+  address: string;
+  /** Unique token id (used to revoke the token on logout). */
+  jti: string;
+  /** Token expiry (epoch seconds). */
+  exp: number;
+}
+export interface WalletAuthRequest extends Request {
+  auth?: WalletAuth;
+}
+
+/**
+ * Create a `requireAuth` middleware bound to the given AUTH_SECRET.
+ *
+ * @param secret   - The shared secret used to sign/verify wallet JWTs.
+ * @param nowFn    - Injectable clock (for testing); defaults to Date.now.
+ * @param required - When false, requests without an Authorization header pass
+ *                   through unauthenticated (legacy mode); a header that is
+ *                   present is still verified and rejected when invalid.
+ * @param revocations - Optional revocation list; tokens whose `jti` is revoked
+ *                   (POST /api/v1/auth/logout) are rejected with 401.
+ */
+export function createRequireAuth(
+  secret: string,
+  nowFn: () => number = Date.now,
+  required = true,
+  revocations?: Pick<AuthStateStore, 'isRevoked'> | TokenRevocationList,
+) {
+  return function requireAuth(req: WalletAuthRequest, res: Response, next: NextFunction): void {
+    const header = req.headers.authorization;
+    if (!header && !required) return next();
+    const fail = (message: string) => {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      next(new HttpError(401, 'unauthorized', message));
+    };
+    if (!header || !header.startsWith('Bearer ')) return fail('Missing or malformed Authorization header.');
+
+    const result = verifyWalletToken(header.slice(7).trim(), secret, nowFn);
+    if (!result.ok) return fail('Invalid or expired token.');
+
+    const finish = (revoked: boolean) => {
+      if (revoked) return fail('Token has been revoked.');
+      req.auth = { address: result.address, jti: result.jti, exp: result.exp };
       next();
-    });
+    };
+
+    if (!revocations) return finish(false);
+    Promise.resolve(revocations.isRevoked(result.jti)).then(finish, next);
   };
 }
