@@ -19,15 +19,19 @@ const shutdownGraceMs = resolveShutdownGraceMs(process.env);
 if (require.main === module) {
   const store = new EscrowStore();
   const webhooks = new WebhookManager(store.events);
+  // The poller and the API share one event store, so indexed events are served by /api/v1/chain/events.
+  const eventStore = new InMemoryEventStore();
   const snapshotPath = process.env.STORE_SNAPSHOT_PATH?.trim();
   let snapshotController: SnapshotController | undefined;
 
   if (snapshotPath) {
     const intervalMs = parseSnapshotIntervalMs(process.env.STORE_SNAPSHOT_INTERVAL_MS);
+    const loaded = loadSnapshotFile(snapshotPath, store, eventStore);
     const loaded = loadSnapshotFile(snapshotPath, store, webhooks);
     if (!loaded) {
       store.seed();
     }
+      eventStore,
     snapshotController = startSnapshotPersistence(
       store,
       {
@@ -40,8 +44,6 @@ if (require.main === module) {
     store.seed();
   }
 
-  // The poller and the API share one event store, so indexed events are served by /api/v1/chain/events.
-  const eventStore = new InMemoryEventStore();
   const indexer = new EventIndexer(eventStore);
   startServer({ app: createApp({ eventStore, eventIndexer: indexer }), port, timeouts, shutdownGraceMs });
   startServer({

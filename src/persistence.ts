@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import { AuditStore, type AuditSnapshot } from './audit';
+import type { EventStore, EventStoreState } from './indexer/types';
 import {
   EscrowStore,
   LIST_STATUSES,
@@ -86,12 +87,14 @@ export interface StoreSnapshot {
   };
   audit: AuditSnapshot;
   webhooks?: WebhookManagerState;
+  indexer: EventStoreState;
 }
 
 export interface SnapshotPersistenceOptions {
   filePath: string;
   intervalMs?: number;
   onError?: (err: unknown) => void;
+  eventStore?: EventStore;
 }
 
 export interface SnapshotController {
@@ -117,6 +120,7 @@ function assertPositiveInt(value: unknown, field: string): number {
   return value;
 }
 
+export function serializeStore(store: EscrowStore, eventStore?: EventStore): StoreSnapshot {
 function assertNonNegativeInt(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new Error(`Corrupt snapshot: "${field}" must be a non-negative integer`);
@@ -271,6 +275,7 @@ function parseWebhooksSection(raw: unknown): WebhookManagerState {
 
 export function serializeStore(store: EscrowStore, webhooks?: WebhookManager): StoreSnapshot {
   const state = store.exportState();
+  const indexerState = eventStore ? eventStore.exportState() : { cursor: null, events: [] };
 
   const contracts: SerializedContract[] = state.contracts.map((c) => ({
     id: c.id,
@@ -334,9 +339,14 @@ export function serializeStore(store: EscrowStore, webhooks?: WebhookManager): S
     },
     audit: structuredClone(state.audit),
     webhooks: webhooks ? webhooks.exportState() : { subscriptions: [], pendingDeliveries: [] },
+    indexer: {
+      cursor: indexerState.cursor,
+      events: structuredClone(indexerState.events),
+    },
   };
 }
 
+export function restoreStore(store: EscrowStore, snapshot: unknown, eventStore?: EventStore): void {
 export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: WebhookManager): void {
   if (!isPlainObject(snapshot)) {
     throw new Error('Corrupt snapshot: root value must be a JSON object');
@@ -350,6 +360,25 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
     throw new Error(
       `Unsupported snapshot schemaVersion ${version} (this build supports up to ${SNAPSHOT_SCHEMA_VERSION})`,
     );
+  }
+
+  let indexerState: EventStoreState | undefined;
+  if (snapshot.indexer !== undefined) {
+    const rawIndexer = snapshot.indexer;
+    if (!isPlainObject(rawIndexer)) {
+      throw new Error('Corrupt snapshot: "indexer" must be an object');
+    }
+    const rawCursor = rawIndexer.cursor;
+    if (rawCursor !== null && typeof rawCursor !== 'string') {
+      throw new Error('Corrupt snapshot: "indexer.cursor" must be a string or null');
+    }
+    if (!Array.isArray(rawIndexer.events)) {
+      throw new Error('Corrupt snapshot: "indexer.events" must be an array');
+    }
+    indexerState = {
+      cursor: rawCursor,
+      events: structuredClone(rawIndexer.events) as EventStoreState['events'],
+    };
   }
 
   if (!Array.isArray(snapshot.contracts)) {
@@ -543,6 +572,15 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
     webhookState = parseWebhooksSection(snapshot.webhooks);
   }
 
+  if (eventStore && indexerState) {
+    try {
+      eventStore.importState(indexerState);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Corrupt snapshot: invalid "indexer" section (${detail})`);
+    }
+  }
+
   store.importState({
     contracts,
     templates,
@@ -560,6 +598,7 @@ export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: W
   }
 }
 
+export function writeSnapshotAtomic(filePath: string, store: EscrowStore, eventStore?: EventStore): void {
 export function writeSnapshotAtomic(filePath: string, store: EscrowStore, webhooks?: WebhookManager): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -567,6 +606,7 @@ export function writeSnapshotAtomic(filePath: string, store: EscrowStore, webhoo
     dir,
     `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
   );
+  const payload = JSON.stringify(serializeStore(store, eventStore));
   const payload = JSON.stringify(serializeStore(store, webhooks));
   try {
     fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
@@ -586,6 +626,7 @@ export function writeSnapshotAtomic(filePath: string, store: EscrowStore, webhoo
   }
 }
 
+export function loadSnapshotFile(filePath: string, store: EscrowStore, eventStore?: EventStore): boolean {
 export function loadSnapshotFile(filePath: string, store: EscrowStore, webhooks?: WebhookManager): boolean {
   if (!fs.existsSync(filePath)) {
     return false;
@@ -598,6 +639,7 @@ export function loadSnapshotFile(filePath: string, store: EscrowStore, webhooks?
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Corrupt snapshot file "${filePath}": invalid JSON (${detail})`);
   }
+  restoreStore(store, parsed, eventStore);
   restoreStore(store, parsed, webhooks);
   return true;
 }
@@ -626,6 +668,7 @@ export function startSnapshotPersistence(
   let stopped = false;
 
   const flush = () => {
+    writeSnapshotAtomic(options.filePath, store, options.eventStore);
     writeSnapshotAtomic(options.filePath, store, webhooks);
   };
 

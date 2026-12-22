@@ -4,6 +4,8 @@ import path from 'path';
 import { EscrowStore } from '../src/store';
 import { WebhookManager, verifyWebhookSignature } from '../src/webhooks';
 import { AuditStore } from '../src/audit';
+import { InMemoryEventStore } from '../src/indexer/store';
+import type { IndexedEvent } from '../src/indexer/types';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   DEFAULT_SNAPSHOT_INTERVAL_MS,
@@ -200,6 +202,119 @@ describe('store snapshot persistence', () => {
     const tamperedTarget = new EscrowStore();
     tamperedTarget.audit = new AuditStore(5);
     expect(() => restoreStore(tamperedTarget, tamperedSnapshot)).toThrow(/audit hash chain verification failed/i);
+  });
+
+  test('round-trips the indexer cursor and events with exact bigint amounts', () => {
+    const BIG_AMOUNT = '340282366920938463463374607431768211455';
+    const source = buildPopulatedStore();
+    const eventStore = new InMemoryEventStore();
+    const events: IndexedEvent[] = [
+      {
+        id: 'ev-1',
+        ledger: 100,
+        ledgerClosedAt: '2026-01-01T00:00:00Z',
+        txHash: 'tx-1',
+        event: {
+          type: 'Created',
+          data: { escrowId: '42', client: CLIENT_A, freelancer: FREELANCER_A, total: BIG_AMOUNT },
+        },
+      },
+      {
+        id: 'ev-2',
+        ledger: 101,
+        ledgerClosedAt: '2026-01-01T00:00:01Z',
+        txHash: 'tx-2',
+        event: {
+          type: 'Deposit',
+          data: { escrowId: '42', amount: BIG_AMOUNT },
+        },
+      },
+    ];
+    eventStore.append(events);
+    eventStore.setCursor('cursor-9000');
+
+    const snapshot = JSON.parse(JSON.stringify(serializeStore(source, eventStore)));
+    expect(snapshot.schemaVersion).toBe(SNAPSHOT_SCHEMA_VERSION);
+    expect(snapshot.indexer.cursor).toBe('cursor-9000');
+    expect(snapshot.indexer.events).toHaveLength(2);
+
+    const restored = new EscrowStore();
+    const restoredEvents = new InMemoryEventStore();
+    restoreStore(restored, snapshot, restoredEvents);
+
+    expect(restoredEvents.getCursor()).toBe('cursor-9000');
+    expect(restoredEvents.getEventsStored()).toBe(2);
+    expect(restoredEvents.query({ escrowId: '42' }).data).toEqual(
+      eventStore.query({ escrowId: '42' }).data,
+    );
+    expect(restoredEvents.query({ type: 'Deposit' }).data).toEqual(
+      eventStore.query({ type: 'Deposit' }).data,
+    );
+    expect(restoredEvents.query({ escrowId: '42', type: 'Deposit' }).data[0].event).toEqual({
+      type: 'Deposit',
+      data: { escrowId: '42', amount: BIG_AMOUNT },
+    });
+  });
+
+  test('persists indexer state through atomic snapshot files', () => {
+    const filePath = path.join(tmpDir, 'with-indexer.json');
+    const source = buildPopulatedStore();
+    const eventStore = new InMemoryEventStore();
+    eventStore.append([
+      {
+        id: 'ev-1',
+        ledger: 100,
+        ledgerClosedAt: '2026-01-01T00:00:00Z',
+        txHash: 'tx-1',
+        event: {
+          type: 'Deposit',
+          data: { escrowId: '42', amount: '340282366920938463463374607431768211455' },
+        },
+      },
+    ]);
+    eventStore.setCursor('cursor-77');
+
+    writeSnapshotAtomic(filePath, source, eventStore);
+
+    const restored = new EscrowStore();
+    const restoredEvents = new InMemoryEventStore();
+    expect(loadSnapshotFile(filePath, restored, restoredEvents)).toBe(true);
+    expect(restoredEvents.getCursor()).toBe('cursor-77');
+    expect(restoredEvents.query({ escrowId: '42' }).data).toEqual(
+      eventStore.query({ escrowId: '42' }).data,
+    );
+  });
+
+  test('loads older schemaVersion 1 snapshots without an indexer section', () => {
+    const source = buildPopulatedStore();
+    const legacy = JSON.parse(JSON.stringify(serializeStore(source))) as Record<string, unknown>;
+    legacy.schemaVersion = 1;
+    delete legacy.indexer;
+
+    const restored = new EscrowStore();
+    const eventStore = new InMemoryEventStore();
+    restoreStore(restored, legacy, eventStore);
+
+    expect(restored.list()).toEqual(source.list());
+    expect(restored.audit.verify().valid).toBe(true);
+    expect(eventStore.getCursor()).toBeNull();
+    expect(eventStore.getEventsStored()).toBe(0);
+  });
+
+  test('rejects a corrupt indexer section without mutating the stores', () => {
+    const source = buildPopulatedStore();
+    const snapshot = JSON.parse(
+      JSON.stringify(serializeStore(source, new InMemoryEventStore())),
+    ) as any;
+    snapshot.indexer.events = [{ id: 'bad' }];
+
+    const restored = new EscrowStore();
+    const restoredEvents = new InMemoryEventStore();
+    expect(() => restoreStore(restored, snapshot, restoredEvents)).toThrow(
+      /Corrupt snapshot: invalid "indexer" section/,
+    );
+    expect(restored.list()).toEqual([]);
+    expect(restoredEvents.getEventsStored()).toBe(0);
   });
 
   test('writes atomically without leftover temp files and loads back from disk', () => {
