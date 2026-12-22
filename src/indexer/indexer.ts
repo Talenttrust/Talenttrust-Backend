@@ -16,6 +16,24 @@ const DEFAULT_LIMIT = 100;
 const DEFAULT_MAX_PAGES = 5;
 const DEFAULT_MAX_RUN_MS = 8000;
 
+// Soroban RPC reports a pruned/out-of-range cursor as an invalid-params error
+// (see tests/fixtures/get-events-cursor-expired.json). Only cursor-specific
+// messages trigger recovery so network and 5xx errors leave the cursor intact.
+const EXPIRED_CURSOR_PATTERN =
+  /cursor.{0,80}(expir|too old|out of range|outside|pruned|retention|not found|invalid|stale)|(expired|invalid|stale).{0,40}cursor/i;
+
+function isExpiredCursorError(err: unknown): boolean {
+  if (typeof err === 'string') return EXPIRED_CURSOR_PATTERN.test(err);
+  const e = err as any;
+  const message =
+    e?.response?.data?.error?.message ??
+    e?.response?.data?.message ??
+    e?.data?.error?.message ??
+    e?.error?.message ??
+    e?.message;
+  return typeof message === 'string' && EXPIRED_CURSOR_PATTERN.test(message);
+}
+
 function resolveTimeBudget(optionsBudget?: number): number {
   if (optionsBudget !== undefined) return optionsBudget;
   const envVal = process.env.INDEXER_MAX_RUN_MS;
@@ -50,6 +68,7 @@ export class EventIndexer {
   private latestLedger: number = 0;
   /** Highest raw.ledger seen across all processed events. -1 means no run has completed yet. */
   private lastIndexedLedger: number = -1;
+  private gapDetected = false;
   private emitter?: StoreEventEmitter;
 
   constructor(store: EventStore, rpcUrl?: string, emitter?: StoreEventEmitter) {
@@ -81,16 +100,30 @@ export class EventIndexer {
       let pages = 0;
       let processed = 0;
       let lastCursor = this.store.getCursor() ?? '';
+      let recoveredExpiredCursor = false;
 
       while (pages < maxPages && Date.now() - startTime < timeBudgetMs) {
         const cursor = this.store.getCursor();
         const startLedger = this.getStartLedger();
 
-        const response = await this.rpc.getEvents({
-          filters: [{ type: 'contract', contractIds: [config.contractId] }],
-          ...(cursor ? { cursor } : { startLedger }),
-          limit,
-        });
+        let response: any;
+        try {
+          response = await this.rpc.getEvents({
+            filters: [{ type: 'contract', contractIds: [config.contractId] }],
+            ...(cursor ? { cursor } : { startLedger }),
+            limit,
+          });
+        } catch (err) {
+          if (cursor && !recoveredExpiredCursor && isExpiredCursorError(err)) {
+            recoveredExpiredCursor = true;
+            this.store.clearCursor();
+            this.gapDetected = true;
+            lastCursor = '';
+            await this.getLatestLedger();
+            continue;
+          }
+          throw err;
+        }
 
         if (response.latestLedger !== undefined) {
           this.latestLedger = response.latestLedger;
@@ -201,6 +234,7 @@ export class EventIndexer {
       lastError: this.lastError,
       eventsStored: (this.store as any).getEventsStored?.() ?? 0,
       lagLedgers,
+      gapDetected: this.gapDetected,
     };
   }
 
