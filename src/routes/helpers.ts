@@ -96,12 +96,25 @@ export function parseFields(req: Request) {
 
 // --- ETag caching and If-Match optimistic concurrency ---
 
-/** Strong entity tag for a contract: `"<id>-<version>"`. */
+/**
+ * Strong entity tag for a contract: `"<id>-<version>"`.
+ *
+ * Deliberately excludes `chain.status` and `chain.lastVerifiedAt` (observational
+ * parity metadata): read-only parity checks (`GET /contracts/:id/parity`) and
+ * background reconciliation must not invalidate a client's `If-Match` tag when
+ * contract terms and state have not changed.
+ */
 export function getContractEtag(contract: { id: number; version: number }): string {
   return `"${contract.id}-${contract.version}"`;
 }
 
-/** List entity tag: hash of every listed (id, version) pair plus the query string. */
+/**
+ * List entity tag: hash of every listed (id, version) pair plus the query string.
+ *
+ * Changes whenever any listed contract's `version` changes (on any contract state
+ * or term mutation) or the query string changes; observational parity checks do
+ * not bump `version` and therefore do not churn list ETags.
+ */
 export function getContractsListEtag(contracts: Array<{ id: number; version: number }>, queryString = ''): string {
   const pairs = contracts.map((c) => `${c.id}:${c.version}`).join(',');
   return `"${createHash('sha1').update(`${pairs}?${queryString}`).digest('hex')}"`;
@@ -458,6 +471,37 @@ export function createRequireAdminRead(apiKeys: ParsedApiKeys, options: ScopedAp
     return next(
       new HttpError(401, 'unauthorized', 'An admin bearer token or an API key with the admin:read scope is required'),
     );
+  };
+}
+
+/**
+ * Statement access guard: sets `Cache-Control: private, no-store` on all
+ * statement responses. When wallet auth is enforced (`authRequired`), allows
+ * either a scoped API key with `admin:read` (via `requireAdminRead`) or a
+ * wallet bearer token whose authenticated address matches `:address` (403
+ * `forbidden` otherwise, 401 when missing/invalid). Legacy unauthenticated
+ * mode (`!authRequired`) passes through unchanged.
+ */
+export function createRequireStatementAccess(deps: {
+  authRequired: boolean;
+  apiKeys: ParsedApiKeys;
+  requireAuth: RequestHandler;
+  requireAdminRead: RequestHandler;
+}): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!deps.authRequired) return next();
+    const presentedKey = extractApiKeyFromHeaders(req.headers as Record<string, string | string[] | undefined>);
+    if (deps.apiKeys.keys.length > 0 && presentedKey) {
+      return deps.requireAdminRead(req, res, next);
+    }
+    return deps.requireAuth(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      if (callerOf(req) !== req.params.address) {
+        return next(new HttpError(403, 'forbidden', 'Authenticated address must match requested party address'));
+      }
+      next();
+    });
   };
 }
 

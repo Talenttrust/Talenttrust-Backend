@@ -7,7 +7,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { authHeader } from './helpers/auth';
 
 type App = ReturnType<typeof createApp>;
-const parties = { client: 'GA', freelancer: 'GB' };
+const parties = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY' };
 const create = (app: App, milestones: unknown[] = [100]) =>
   request(app).post('/api/v1/contracts').send({ ...parties, milestones });
 const entry = (over: Partial<StoredResponse> = {}): StoredResponse => ({
@@ -42,7 +42,7 @@ describe('Idempotency-Key', () => {
   let app: App;
   beforeEach(() => {
     store = new EscrowStore();
-    app = createApp(store);
+    app = createApp({ store });
   });
   afterEach(() => {
     jest.restoreAllMocks();
@@ -151,7 +151,7 @@ describe('Idempotency-Key', () => {
 
   it('returns 409 + Retry-After while the first request is in flight', async () => {
     const gated = new GatedStore();
-    const gatedApp = createApp(store, undefined, { idempotencyStore: gated });
+    const gatedApp = createApp({ store, idempotencyStore: gated });
     const first = create(gatedApp).set('Idempotency-Key', 'k').then((r) => r);
     await gated.entered;
     const dup = await create(gatedApp).set('Idempotency-Key', 'k');
@@ -202,7 +202,7 @@ describe('Idempotency-Key', () => {
   });
 
   it('IDEMPOTENCY_REQUIRED makes the header mandatory on POST only', async () => {
-    const strict = createApp(new EscrowStore(), undefined, { idempotencyRequired: true });
+    const strict = createApp({ store: new EscrowStore(), idempotencyRequired: true });
     const r = await create(strict);
     expect(r.status).toBe(400);
     expect(r.body.error).toBe('idempotency_key_required');
@@ -211,31 +211,31 @@ describe('Idempotency-Key', () => {
     // PATCH, PUT and DELETE do not require Idempotency-Key even when IDEMPOTENCY_REQUIRED=true.
     await request(strict)
       .patch(`/api/v1/contracts/${created.body.id}`)
-      .send({ client: 'GA', title: 'Updated' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'Updated' })
       .expect(200);
     await request(strict)
       .delete(`/api/v1/contracts/${created.body.id}`)
-      .send({ client: 'GA' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
       .expect(204);
     const tpl = await request(strict)
       .post('/api/v1/templates')
       .set('Idempotency-Key', 'tpl-create')
-      .send({ owner: 'GA', name: 'Plan', mode: 'fixed', milestones: [{ amount: 100 }] })
+      .send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'Plan', mode: 'fixed', milestones: [{ amount: 100 }] })
       .expect(201);
     await request(strict)
       .put(`/api/v1/templates/${tpl.body.id}`)
-      .send({ owner: 'GA', name: 'Renamed' })
+      .send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'Renamed' })
       .expect(200);
     await request(strict)
       .delete(`/api/v1/templates/${tpl.body.id}`)
-      .send({ owner: 'GA' })
+      .send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
       .expect(200);
   });
 
   it('replays a retried PATCH contract edit without re-applying', async () => {
     const { body: c } = await create(app, [100]).expect(201);
     const url = `/api/v1/contracts/${c.id}`;
-    const body = { client: 'GA', title: 'Revised title' };
+    const body = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'Revised title' };
     const first = await request(app).patch(url).set('Idempotency-Key', 'patch-1').send(body).expect(200);
     const second = await request(app).patch(url).set('Idempotency-Key', 'patch-1').send(body).expect(200);
     expect(first.headers['idempotent-replayed']).toBeUndefined();
@@ -247,7 +247,7 @@ describe('Idempotency-Key', () => {
     const mismatch = await request(app)
       .patch(url)
       .set('Idempotency-Key', 'patch-1')
-      .send({ client: 'GA', title: 'Different title' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'Different title' })
       .expect(422);
     expect(mismatch.body.error).toBe('idempotency_key_reused');
   });
@@ -255,11 +255,11 @@ describe('Idempotency-Key', () => {
   it('replays a retried PUT template update without bumping version twice', async () => {
     const { body: tpl } = await request(app)
       .post('/api/v1/templates')
-      .send({ owner: 'GA', name: 'V1', mode: 'fixed', milestones: [{ amount: 100 }] })
+      .send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'V1', mode: 'fixed', milestones: [{ amount: 100 }] })
       .expect(201);
     const url = `/api/v1/templates/${tpl.id}`;
-    const first = await request(app).put(url).set('Idempotency-Key', 'put-1').send({ owner: 'GA', name: 'V2' }).expect(200);
-    const second = await request(app).put(url).set('Idempotency-Key', 'put-1').send({ owner: 'GA', name: 'V2' }).expect(200);
+    const first = await request(app).put(url).set('Idempotency-Key', 'put-1').send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'V2' }).expect(200);
+    const second = await request(app).put(url).set('Idempotency-Key', 'put-1').send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'V2' }).expect(200);
     expect(first.body.version).toBe(2);
     expect(first.headers['idempotent-replayed']).toBeUndefined();
     expect(second.headers['idempotent-replayed']).toBe('true');
@@ -270,23 +270,23 @@ describe('Idempotency-Key', () => {
   it('replays 200 on a retried DELETE instead of returning 404', async () => {
     const { body: tpl } = await request(app)
       .post('/api/v1/templates')
-      .send({ owner: 'GA', name: 'ToDelete', mode: 'fixed', milestones: [{ amount: 100 }] })
+      .send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'ToDelete', mode: 'fixed', milestones: [{ amount: 100 }] })
       .expect(201);
     const url = `/api/v1/templates/${tpl.id}`;
-    const first = await request(app).delete(url).set('Idempotency-Key', 'del-tpl-1').send({ owner: 'GA' }).expect(200);
-    const second = await request(app).delete(url).set('Idempotency-Key', 'del-tpl-1').send({ owner: 'GA' }).expect(200);
+    const first = await request(app).delete(url).set('Idempotency-Key', 'del-tpl-1').send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }).expect(200);
+    const second = await request(app).delete(url).set('Idempotency-Key', 'del-tpl-1').send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }).expect(200);
     expect(first.headers['idempotent-replayed']).toBeUndefined();
     expect(second.headers['idempotent-replayed']).toBe('true');
     expect(second.body).toEqual(first.body);
     // Without the idempotency key, the deleted template returns 404.
-    await request(app).delete(url).send({ owner: 'GA' }).expect(404);
+    await request(app).delete(url).send({ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }).expect(404);
   });
 
   it('replays 204 on a retried DELETE contract withdrawal instead of returning 404', async () => {
     const { body: c } = await create(app, [100]).expect(201);
     const url = `/api/v1/contracts/${c.id}`;
-    const first = await request(app).delete(url).set('Idempotency-Key', 'del-c-1').send({ client: 'GA' }).expect(204);
-    const second = await request(app).delete(url).set('Idempotency-Key', 'del-c-1').send({ client: 'GA' }).expect(204);
+    const first = await request(app).delete(url).set('Idempotency-Key', 'del-c-1').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }).expect(204);
+    const second = await request(app).delete(url).set('Idempotency-Key', 'del-c-1').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }).expect(204);
     expect(first.headers['idempotent-replayed']).toBeUndefined();
     expect(second.headers['idempotent-replayed']).toBe('true');
   });
@@ -321,12 +321,12 @@ describe('Idempotency-Key', () => {
     const patched = await request(app)
       .patch(url)
       .set('Idempotency-Key', 'same-key')
-      .send({ client: 'GA', title: 'Edited' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'Edited' })
       .expect(200);
     const deleted = await request(app)
       .delete(url)
       .set('Idempotency-Key', 'same-key')
-      .send({ client: 'GA' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
       .expect(204);
     expect(patched.headers['idempotent-replayed']).toBeUndefined();
     expect(deleted.headers['idempotent-replayed']).toBeUndefined();
@@ -336,7 +336,7 @@ describe('Idempotency-Key', () => {
     const { body: c } = await create(app, [100]).expect(201);
     const url = `/api/v1/contracts/${c.id}`;
     const first = await request(app).get(url).set('Idempotency-Key', 'get-key').expect(200);
-    await request(app).patch(url).send({ client: 'GA', title: 'Changed' }).expect(200);
+    await request(app).patch(url).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'Changed' }).expect(200);
     const second = await request(app).get(url).set('Idempotency-Key', 'get-key').expect(200);
     expect(first.headers['idempotent-replayed']).toBeUndefined();
     expect(second.headers['idempotent-replayed']).toBeUndefined();
@@ -349,12 +349,12 @@ describe('Idempotency-Key', () => {
     const a = await request(app)
       .post('/api/v1/contracts')
       .set('Idempotency-Key', 'k')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [100] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [100] })
       .expect(201);
     const b = await request(app)
       .post('/api/v1/contracts')
       .set('Idempotency-Key', 'k')
-      .send({ milestones: [100], freelancer: 'GB', client: 'GA' })
+      .send({ milestones: [100], freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
       .expect(201);
     expect(b.headers['idempotent-replayed']).toBe('true');
     expect(b.body.id).toBe(a.body.id);
@@ -386,7 +386,7 @@ describe('Idempotency-Key', () => {
     const walletApp = createApp({ store: new EscrowStore(), authSecret });
     const alice = await authHeader(Keypair.random(), walletApp);
     const bob = await authHeader(Keypair.random(), walletApp);
-    const body = { freelancer: 'GB', milestones: [100] };
+    const body = { freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [100] };
     const post = (authorization: string) => request(walletApp)
       .post('/api/v1/contracts')
       .set('Authorization', authorization)
@@ -410,7 +410,7 @@ describe('Idempotency-Key', () => {
       .post('/api/v1/contracts')
       .set('Authorization', 'Bearer invalid-token')
       .set('Idempotency-Key', 'invalid-bearer')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [100] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [100] });
     expect(response.status).toBe(401);
     expect(response.body.error).toBe('unauthorized');
   });
@@ -521,7 +521,7 @@ describe('MemoryIdempotencyStore', () => {
 
 describe('OpenAPI', () => {
   it('documents Idempotency-Key, 409 and 422 on every POST, PATCH, PUT and DELETE', async () => {
-    const spec = (await request(createApp(new EscrowStore())).get('/openapi.json').expect(200)).body;
+    const spec = (await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200)).body;
     expect(spec.openapi).toBe('3.0.3');
     expect(spec.components.parameters.IdempotencyKey.name).toBe('Idempotency-Key');
     const methods = ['post', 'patch', 'put', 'delete'] as const;

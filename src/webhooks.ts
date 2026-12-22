@@ -13,7 +13,10 @@ export interface WebhookSubscriptionPublic {
   url: string;
   events: string[];
   filter?: WebhookSubscriptionFilter;
+  ordered: boolean;
   active: boolean;
+  consecutiveFailures: number;
+  disabledReason?: 'consecutive_failures';
   createdAt: string;
   updatedAt: string;
   previousExpiresAt?: string;
@@ -25,9 +28,36 @@ export interface WebhookSubscriptionFilter {
   escrowId?: string[];
 }
 
-interface WebhookSubscription extends WebhookSubscriptionPublic {
+export interface WebhookSubscriptionState extends WebhookSubscriptionPublic {
   secret: string;
   previousSecret?: string;
+}
+
+type WebhookSubscription = WebhookSubscriptionState;
+
+export interface PendingWebhookDeliveryState {
+  id: string;
+  subscriptionId: string;
+  eventId: string;
+  eventType: string;
+  status: 'pending';
+  attempts: number;
+  statusCode?: number;
+  lastError?: string;
+  redeliveryOf?: string;
+  nextAttemptAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  secret: string;
+  previousSecret?: string;
+  previousExpiresAt?: string;
+  payload: string;
+}
+
+export interface WebhookManagerState {
+  subscriptions: WebhookSubscriptionState[];
+  pendingDeliveries: PendingWebhookDeliveryState[];
 }
 
 export type WebhookDeliveryStatus = 'pending' | 'success' | 'failed';
@@ -36,12 +66,31 @@ export const WEBHOOK_DELIVERY_STATUSES: readonly WebhookDeliveryStatus[] = ['pen
 
 export const DEFAULT_WEBHOOK_HISTORY_LIMIT = 50;
 export const MAX_WEBHOOK_HISTORY_LIMIT = 100;
+export const DEFAULT_WEBHOOK_PROCESS_LIMIT = 100;
+export const DEFAULT_WEBHOOK_TIME_BUDGET_MS = 8000;
+export const DEFAULT_WEBHOOK_CONCURRENCY = 4;
+
+export interface ProcessDueOptions {
+  now?: number;
+  limit?: number;
+  timeBudgetMs?: number;
+  concurrency?: number;
+}
+
+export interface ProcessDueResult {
+  processed: number;
+  succeeded: number;
+  failed: number;
+  remaining: number;
+  timedOut: boolean;
+}
 
 export interface WebhookDelivery {
   id: string;
   subscriptionId: string;
   eventId: string;
   eventType: string;
+  sequence: number;
   status: WebhookDeliveryStatus;
   attempts: number;
   statusCode?: number;
@@ -87,6 +136,7 @@ export interface WebhookManagerOptions {
   maxHistory?: number;
   maxAttempts?: number;
   queueRetriesOnly?: boolean;
+  disableAfterFailures?: number;
 }
 
 /** Parses an IPv4 literal into its octets, or null when it is not a dotted-quad. */
@@ -337,6 +387,12 @@ export class WebhookManager {
   private readonly deliveriesBySubscription = new Map<string, WebhookDeliveryRecord[]>();
   // Serialized event body per delivery (kept out of the public record, trimmed with history).
   private readonly payloads = new Map<string, string>();
+  // Monotonically increasing sequence counter per subscription.
+  private readonly sequences = new Map<string, number>();
+  // Per-subscription FIFO queues for ordered subscriptions.
+  private readonly orderedQueues = new Map<string, WebhookDeliveryRecord[]>();
+  // Ordered subscriptions currently draining their FIFO queue.
+  private readonly activeOrderedSubscriptions = new Set<string>();
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -345,6 +401,7 @@ export class WebhookManager {
   private readonly maxHistory: number;
   private readonly maxAttempts: number;
   private readonly queueRetriesOnly: boolean;
+  private readonly disableAfterFailures: number;
 
   constructor(events: StoreEventEmitter, options: WebhookManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -355,15 +412,18 @@ export class WebhookManager {
     this.maxHistory = options.maxHistory ?? 1000;
     this.maxAttempts = options.maxAttempts ?? 6;
     this.queueRetriesOnly = options.queueRetriesOnly ?? (options.sleep === undefined);
+    this.disableAfterFailures = options.disableAfterFailures ?? 20;
     events.on((event) => { void this.dispatch(event); });
   }
 
-  async create(input: { url?: unknown; events?: unknown; eventType?: unknown; filter?: unknown }): Promise<{ subscription: WebhookSubscriptionPublic; secret: string }> {
+  async create(input: { url?: unknown; events?: unknown; eventType?: unknown; filter?: unknown; ordered?: unknown }): Promise<{ subscription: WebhookSubscriptionPublic; secret: string }> {
     const filter = this.parseFilter(input.filter);
+    const ordered = this.parseOrdered(input.ordered) ?? false;
     const url = await validateWebhookUrl(String(input.url ?? ''), undefined, this.resolver);
     const events = this.parseEvents(input.events ?? input.eventType);
     const now = new Date(this.now()).toISOString();
-    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), active: true, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
+    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), active: true, consecutiveFailures: 0, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
+    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), ordered, active: true, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
     this.subscriptions.set(subscription.id, subscription);
     return { subscription: publicSubscription(subscription), secret: subscription.secret };
   }
@@ -371,24 +431,51 @@ export class WebhookManager {
   list(): WebhookSubscriptionPublic[] { return [...this.subscriptions.values()].map(publicSubscription); }
   get(id: string): WebhookSubscriptionPublic { return publicSubscription(this.require(id)); }
 
-  async update(id: string, input: { url?: unknown; events?: unknown; eventType?: unknown; active?: unknown; filter?: unknown }): Promise<WebhookSubscriptionPublic> {
+  async update(id: string, input: { url?: unknown; events?: unknown; eventType?: unknown; active?: unknown; filter?: unknown; ordered?: unknown }): Promise<WebhookSubscriptionPublic> {
     const subscription = this.require(id);
     const filter = input.filter === undefined ? undefined : this.parseFilter(input.filter);
+    const ordered = this.parseOrdered(input.ordered);
     if (input.url !== undefined) subscription.url = (await validateWebhookUrl(String(input.url), undefined, this.resolver)).toString();
     if (input.events !== undefined || input.eventType !== undefined) subscription.events = this.parseEvents(input.events ?? input.eventType);
     if (input.filter !== undefined) {
       if (filter) subscription.filter = filter;
       else delete subscription.filter;
     }
+    if (ordered !== undefined) {
+      const wasOrdered = subscription.ordered;
+      subscription.ordered = ordered;
+      if (wasOrdered && !ordered) {
+        const queued = this.orderedQueues.get(id);
+        this.orderedQueues.delete(id);
+        if (queued) {
+          for (const delivery of queued) {
+            if (delivery.status === 'pending' && delivery.attempts === 0) {
+              const body = this.payloads.get(delivery.id) ?? JSON.stringify(delivery.event);
+              void this.attempt(subscription, delivery, body);
+            }
+          }
+        }
+      }
+    }
     if (input.active !== undefined) {
       if (typeof input.active !== 'boolean') throw new HttpError(400, 'invalid_active', 'active must be boolean');
       subscription.active = input.active;
+      if (input.active) {
+        subscription.consecutiveFailures = 0;
+        delete subscription.disabledReason;
+      }
     }
     subscription.updatedAt = new Date(this.now()).toISOString();
     return publicSubscription(subscription);
   }
 
-  remove(id: string): { id: string; deleted: true } { this.require(id); this.subscriptions.delete(id); return { id, deleted: true }; }
+  remove(id: string): { id: string; deleted: true } {
+    this.require(id);
+    this.subscriptions.delete(id);
+    this.orderedQueues.delete(id);
+    this.sequences.delete(id);
+    return { id, deleted: true };
+  }
 
   rotateSecret(id: string, graceSeconds: number = 86400): { subscription: WebhookSubscriptionPublic; secret: string } {
     const subscription = this.require(id);
@@ -436,6 +523,12 @@ export class WebhookManager {
     return [...new Set(values as string[])];
   }
 
+  private parseOrdered(raw: unknown): boolean | undefined {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== 'boolean') throw new HttpError(400, 'invalid_ordered', 'ordered must be boolean');
+    return raw;
+  }
+
   private parseFilter(raw: unknown): WebhookSubscriptionFilter | undefined {
     if (raw === undefined || raw === null) return undefined;
     const invalid = () => { throw new HttpError(400, 'invalid_filter', 'filter must contain parties, contractIds, and/or escrowId arrays with at most 50 entries each'); };
@@ -480,23 +573,79 @@ export class WebhookManager {
       throw new HttpError(409, 'delivery_pending', 'Webhook delivery is still pending');
     }
     const delivery = this.recordDelivery(subscription, original.eventId, original.eventType, body, original.id);
-    void this.attempt(subscription, delivery, body);
+    void this.attempt(subscription, delivery);
+    if (subscription.ordered) {
+      this.enqueueOrdered(subscription.id, delivery);
+      void this.drainOrderedQueue(subscription.id);
+    } else {
+      void this.attempt(subscription, delivery, body);
+    }
     return publicDelivery(delivery);
   }
 
   private async deliver(subscription: WebhookSubscription, event: EscrowEvent): Promise<void> {
     const body = JSON.stringify(event);
     const delivery = this.recordDelivery(subscription, event.eventId, event.eventType, body);
-    await this.attempt(subscription, delivery, body);
+    if (subscription.ordered) {
+      this.enqueueOrdered(subscription.id, delivery);
+      await this.drainOrderedQueue(subscription.id);
+      return;
+    }
+    await this.attempt(subscription, delivery);
+  }
+
+  private enqueueOrdered(subscriptionId: string, delivery: WebhookDeliveryRecord): void {
+    const queue = this.orderedQueues.get(subscriptionId);
+    if (queue) queue.push(delivery);
+    else this.orderedQueues.set(subscriptionId, [delivery]);
+  }
+
+  private async drainOrderedQueue(subscriptionId: string): Promise<void> {
+    if (this.activeOrderedSubscriptions.has(subscriptionId)) return;
+    this.activeOrderedSubscriptions.add(subscriptionId);
+    try {
+      while (true) {
+        const queue = this.orderedQueues.get(subscriptionId);
+        if (!queue || queue.length === 0) break;
+        const head = queue[0];
+        if (head.status !== 'pending') {
+          queue.shift();
+          continue;
+        }
+        // In queueRetriesOnly mode, a pending head with nextAttemptAt set is waiting for processDue().
+        if (head.nextAttemptAt !== null && head.nextAttemptAt !== undefined) {
+          break;
+        }
+        const subscription = this.subscriptions.get(subscriptionId);
+        if (!subscription) {
+          queue.shift();
+          continue;
+        }
+        const body = this.payloads.get(head.id) ?? JSON.stringify(head.event);
+        await this.attempt(subscription, head, body);
+        if (head.status === 'pending') {
+          // Still pending a scheduled retry; keep at head of queue until processDue() resolves it.
+          break;
+        }
+        queue.shift();
+      }
+    } finally {
+      this.activeOrderedSubscriptions.delete(subscriptionId);
+      const queue = this.orderedQueues.get(subscriptionId);
+      if (queue && queue.length === 0) this.orderedQueues.delete(subscriptionId);
+    }
   }
 
   private recordDelivery(subscription: WebhookSubscription, eventId: string, eventType: string, body: string, redeliveryOf?: string): WebhookDeliveryRecord {
     const now = new Date(this.now()).toISOString();
+    const sequence = (this.sequences.get(subscription.id) ?? 0) + 1;
+    this.sequences.set(subscription.id, sequence);
     const delivery: WebhookDeliveryRecord = {
       id: randomUUID(),
       subscriptionId: subscription.id,
       eventId,
       eventType,
+      sequence,
       status: 'pending',
       attempts: 0,
       nextAttemptAt: null,
@@ -517,75 +666,104 @@ export class WebhookManager {
     return delivery;
   }
 
-  private async attempt(subscription: WebhookSubscription, delivery: WebhookDelivery, body: string): Promise<void> {
+  private async attemptOnce(
+    subscription: Pick<WebhookSubscription, 'url' | 'secret' | 'previousSecret' | 'previousExpiresAt'>,
+    delivery: WebhookDelivery,
+    body: string,
+  ): Promise<{ status: 'success' } | { status: 'failed' } | { status: 'retry'; delayMs: number }> {
+    delivery.attempts += 1;
+    delivery.updatedAt = new Date(this.now()).toISOString();
+    let retryAfterMs: number | undefined;
+    try {
+      const url = await validateWebhookUrl(subscription.url, undefined, this.resolver);
+      const timestamp = this.now();
+      const signatureHeader = buildSignatureHeader(
+        subscription.secret,
+        subscription.previousSecret,
+        subscription.previousExpiresAt,
+        timestamp,
+        body,
+        this.now(),
+      );
+
+          this.recordSuccess(subscription);
+      const response = await this.httpClient(
+        url,
+        body,
+        {
+          'Content-Type': 'application/json',
+          'X-Signature': signatureHeader,
+          'X-Timestamp': String(timestamp),
+          'X-Event-Type': delivery.eventType,
+          'X-Event-ID': delivery.eventId,
+          'X-Delivery-ID': delivery.id,
+        },
+        5000,
+      );
+      delivery.statusCode = response.statusCode;
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        delivery.status = 'success';
+        delivery.nextAttemptAt = null;
+        return { status: 'success' };
+      }
+      delivery.lastError = `HTTP ${response.statusCode}`;
+      const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
+      if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
+        delivery.status = 'failed';
+        delivery.nextAttemptAt = null;
+        return { status: 'failed' };
+            'X-Event-Sequence': String(delivery.sequence),
+      }
+      retryAfterMs = response.retryAfterMs;
+    } catch (error) {
+      delivery.lastError = error instanceof Error ? error.message : 'delivery failed';
+    }
+
+    if (delivery.attempts < this.maxAttempts) {
+      const base = Math.min(30_000, 1_000 * 2 ** (delivery.attempts - 1));
+      const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
+      const delayMs = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
+      delivery.nextAttemptAt = new Date(this.now() + delayMs).toISOString();
+      return { status: 'retry', delayMs };
+    }
+
+    delivery.status = 'failed';
+    delivery.nextAttemptAt = null;
+    return { status: 'failed' };
+  }
+
+  private async attempt(subscription: WebhookSubscription, delivery: WebhookDelivery): Promise<void> {
+    const body = this.payloads.get(delivery.id);
+    if (body === undefined) {
+      delivery.status = 'failed';
+      delivery.nextAttemptAt = null;
+      this.trimHistory();
+      return;
+    }
 
     while (delivery.attempts < this.maxAttempts) {
-      delivery.attempts += 1;
-      delivery.updatedAt = new Date(this.now()).toISOString();
-      let retryAfterMs: number | undefined;
-      try {
-        const url = await validateWebhookUrl(subscription.url, undefined, this.resolver);
-        const timestamp = this.now();
-        const signatureHeader = buildSignatureHeader(
-          subscription.secret,
-          subscription.previousSecret,
-          subscription.previousExpiresAt,
-          timestamp,
-          body,
-          this.now(),
-        );
-
-        const response = await this.httpClient(
-          url,
-          body,
-          {
-            'Content-Type': 'application/json',
-            'X-Signature': signatureHeader,
-            'X-Timestamp': String(timestamp),
-            'X-Event-Type': delivery.eventType,
-            'X-Event-ID': delivery.eventId,
-            'X-Delivery-ID': delivery.id,
-          },
-          5000,
-        );
-        delivery.statusCode = response.statusCode;
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          delivery.status = 'success';
-          delivery.nextAttemptAt = null;
-          this.trimHistory();
-          return;
-        }
-        delivery.lastError = `HTTP ${response.statusCode}`;
-        const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
-        if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
-          delivery.status = 'failed';
-          delivery.nextAttemptAt = null;
-          break;
-        }
-        retryAfterMs = response.retryAfterMs;
-      } catch (error) {
-        delivery.lastError = error instanceof Error ? error.message : 'delivery failed';
+      const outcome = await this.attemptOnce(subscription, delivery, body);
+      if (outcome.status === 'success' || outcome.status === 'failed') {
+        this.trimHistory();
+        return;
       }
-
-      if (delivery.attempts < this.maxAttempts) {
-        const base = Math.min(30_000, 1_000 * 2 ** (delivery.attempts - 1));
-        const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
-        const delay = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
-        delivery.nextAttemptAt = new Date(this.now() + delay).toISOString();
-
-        if (this.queueRetriesOnly) {
-          return;
-        }
-        await this.sleep(delay);
+      if (this.queueRetriesOnly) {
+        return;
       }
+      await this.sleep(outcome.delayMs);
     }
     delivery.status = 'failed';
     delivery.nextAttemptAt = null;
+    this.recordFailure(subscription);
     this.trimHistory();
   }
 
-  async processDue(now?: number): Promise<{ processed: number; succeeded: number; failed: number }> {
-    const currentNow = now ?? this.now();
+  async processDue(optionsOrNow?: number | ProcessDueOptions): Promise<ProcessDueResult> {
+    const options: ProcessDueOptions = typeof optionsOrNow === 'number' ? { now: optionsOrNow } : (optionsOrNow ?? {});
+    const currentNow = options.now ?? this.now();
+    const limit = Math.max(1, options.limit ?? DEFAULT_WEBHOOK_PROCESS_LIMIT);
+    const timeBudgetMs = Math.max(0, options.timeBudgetMs ?? DEFAULT_WEBHOOK_TIME_BUDGET_MS);
+    const concurrency = Math.max(1, options.concurrency ?? DEFAULT_WEBHOOK_CONCURRENCY);
     const dueDeliveries: WebhookDeliveryRecord[] = [];
 
     for (const delivery of this.deliveries.values()) {
@@ -594,80 +772,193 @@ export class WebhookManager {
         delivery.nextAttemptAt &&
         new Date(delivery.nextAttemptAt).getTime() <= currentNow
       ) {
+        const queue = this.orderedQueues.get(delivery.subscriptionId);
+        if (queue && queue[0]?.id !== delivery.id) continue;
+        if (this.activeOrderedSubscriptions.has(delivery.subscriptionId)) continue;
         dueDeliveries.push(delivery);
       }
     }
 
+    // Oldest due deliveries go first (tie-break by creation time).
+    dueDeliveries.sort((a, b) => {
+      const dueDiff = new Date(a.nextAttemptAt!).getTime() - new Date(b.nextAttemptAt!).getTime();
+      if (dueDiff !== 0) return dueDiff;
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+
+          const subscription = this.subscriptions.get(record.subscriptionId);
+          if (subscription) this.recordSuccess(subscription);
+          const subscription = this.subscriptions.get(record.subscriptionId);
+          if (subscription) this.recordFailure(subscription);
+    const batch = dueDeliveries.slice(0, limit);
+    const pending = [...batch];
+    const inFlightSubscriptions = new Set<string>();
+    const deadline = this.now() + timeBudgetMs;
+
+    let processed = 0;
     let succeeded = 0;
     let failed = 0;
+    let timedOut = false;
+    const subscriptionsToDrain = new Set<string>();
 
-    for (const record of dueDeliveries) {
-      record.attempts += 1;
-      record.updatedAt = new Date(this.now()).toISOString();
-      let retryAfterMs: number | undefined;
-
-      try {
-        const url = await validateWebhookUrl(record.url, undefined, this.resolver);
-        const body = JSON.stringify(record.event);
-        const timestamp = this.now();
-        const signatureHeader = buildSignatureHeader(
-          record.secret,
-          record.previousSecret,
-          record.previousExpiresAt,
-          timestamp,
-          body,
-          this.now(),
-        );
-
-        const response = await this.httpClient(
-          url,
-          body,
-          {
-            'Content-Type': 'application/json',
-            'X-Signature': signatureHeader,
-            'X-Timestamp': String(timestamp),
-            'X-Event-Type': record.event.eventType,
-            'X-Event-ID': record.event.eventId,
-            'X-Delivery-ID': record.id,
-          },
-          5000,
-        );
-
-        record.statusCode = response.statusCode;
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          record.status = 'success';
-          record.nextAttemptAt = null;
-          succeeded += 1;
-          continue;
-        }
-
-        record.lastError = `HTTP ${response.statusCode}`;
-        const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
-        if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
-          record.status = 'failed';
-          record.nextAttemptAt = null;
-          failed += 1;
-          continue;
-        }
-        retryAfterMs = response.retryAfterMs;
-      } catch (error) {
-        record.lastError = error instanceof Error ? error.message : 'delivery failed';
-      }
-
-      if (record.attempts < this.maxAttempts) {
-        const base = Math.min(30_000, 1_000 * 2 ** (record.attempts - 1));
-        const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
-        const delay = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
-        record.nextAttemptAt = new Date(this.now() + delay).toISOString();
-      } else {
+    const deliverOne = async (record: WebhookDeliveryRecord): Promise<void> => {
+      const body = this.payloads.get(record.id);
+      if (body === undefined) {
+            'X-Event-Sequence': String(record.sequence),
+          const queue = this.orderedQueues.get(record.subscriptionId);
+          if (queue && queue[0]?.id === record.id) {
+            queue.shift();
+            subscriptionsToDrain.add(record.subscriptionId);
+          }
+          return;
+          const queue = this.orderedQueues.get(record.subscriptionId);
+          if (queue && queue[0]?.id === record.id) {
+            queue.shift();
+            subscriptionsToDrain.add(record.subscriptionId);
+          }
+          return;
         record.status = 'failed';
         record.nextAttemptAt = null;
+        const subscription = this.subscriptions.get(record.subscriptionId);
+        if (subscription) this.recordFailure(subscription);
         failed += 1;
+        const queue = this.orderedQueues.get(record.subscriptionId);
+        if (queue && queue[0]?.id === record.id) {
+          queue.shift();
+          subscriptionsToDrain.add(record.subscriptionId);
+        }
+        continue;
       }
+    };
+
+    if (pending.length > 0) {
+      await new Promise<void>((resolve) => {
+        let active = 0;
+
+        const pump = () => {
+          while (active < concurrency && pending.length > 0 && !timedOut) {
+            if (this.now() >= deadline) {
+              timedOut = true;
+              break;
+            }
+            const nextIdx = pending.findIndex((item) => !inFlightSubscriptions.has(item.subscriptionId));
+            if (nextIdx === -1) break;
+            const [record] = pending.splice(nextIdx, 1);
+            inFlightSubscriptions.add(record.subscriptionId);
+            active += 1;
+            processed += 1;
+            void deliverOne(record).finally(() => {
+              inFlightSubscriptions.delete(record.subscriptionId);
+              active -= 1;
+              pump();
+            });
+          }
+          if (active === 0 && (pending.length === 0 || timedOut)) {
+            resolve();
+          }
+        };
+
+        pump();
+      });
+    }
+
+    if (subscriptionsToDrain.size > 0) {
+      await Promise.all([...subscriptionsToDrain].map((subscriptionId) => this.drainOrderedQueue(subscriptionId)));
+      const outcome = await this.attemptOnce(record, record, body);
+      if (outcome.status === 'success') succeeded += 1;
+      else if (outcome.status === 'failed') failed += 1;
     }
 
     this.trimHistory();
-    return { processed: dueDeliveries.length, succeeded, failed };
+    const remaining = dueDeliveries.length - processed;
+    return { processed, succeeded, failed, remaining, timedOut };
+  }
+
+  exportState(): WebhookManagerState {
+    const subscriptions: WebhookSubscriptionState[] = [...this.subscriptions.values()].map((sub) =>
+      structuredClone(sub),
+    );
+    const pendingDeliveries: PendingWebhookDeliveryState[] = [];
+    for (const delivery of this.deliveries.values()) {
+      if (delivery.status !== 'pending') continue;
+      const payload = this.payloads.get(delivery.id) ?? JSON.stringify(delivery.event);
+      pendingDeliveries.push({
+        id: delivery.id,
+        subscriptionId: delivery.subscriptionId,
+        eventId: delivery.eventId,
+        eventType: delivery.eventType,
+        status: 'pending',
+        attempts: delivery.attempts,
+        ...(delivery.statusCode !== undefined ? { statusCode: delivery.statusCode } : {}),
+        ...(delivery.lastError !== undefined ? { lastError: delivery.lastError } : {}),
+        ...(delivery.redeliveryOf !== undefined ? { redeliveryOf: delivery.redeliveryOf } : {}),
+        nextAttemptAt: delivery.nextAttemptAt ?? null,
+        createdAt: delivery.createdAt,
+        updatedAt: delivery.updatedAt,
+        url: delivery.url,
+        secret: delivery.secret,
+        ...(delivery.previousSecret !== undefined ? { previousSecret: delivery.previousSecret } : {}),
+        ...(delivery.previousExpiresAt !== undefined ? { previousExpiresAt: delivery.previousExpiresAt } : {}),
+        payload,
+      });
+    }
+    return { subscriptions, pendingDeliveries };
+  }
+
+  importState(state: WebhookManagerState): void {
+    this.subscriptions.clear();
+    this.deliveries.clear();
+    this.deliveriesBySubscription.clear();
+    this.payloads.clear();
+
+    for (const sub of state.subscriptions) {
+      this.subscriptions.set(sub.id, structuredClone(sub));
+    }
+
+    for (const pending of state.pendingDeliveries) {
+      const record: WebhookDeliveryRecord = {
+        id: pending.id,
+        subscriptionId: pending.subscriptionId,
+        eventId: pending.eventId,
+        eventType: pending.eventType,
+        status: 'pending',
+        attempts: pending.attempts,
+        ...(pending.statusCode !== undefined ? { statusCode: pending.statusCode } : {}),
+        ...(pending.lastError !== undefined ? { lastError: pending.lastError } : {}),
+        ...(pending.redeliveryOf !== undefined ? { redeliveryOf: pending.redeliveryOf } : {}),
+        nextAttemptAt: pending.nextAttemptAt,
+        createdAt: pending.createdAt,
+        updatedAt: pending.updatedAt,
+        url: pending.url,
+        secret: pending.secret,
+        ...(pending.previousSecret !== undefined ? { previousSecret: pending.previousSecret } : {}),
+        ...(pending.previousExpiresAt !== undefined ? { previousExpiresAt: pending.previousExpiresAt } : {}),
+        event: JSON.parse(pending.payload) as EscrowEvent,
+      };
+      this.deliveries.set(record.id, record);
+      this.payloads.set(record.id, pending.payload);
+      const perSubscription = this.deliveriesBySubscription.get(record.subscriptionId);
+      if (perSubscription) perSubscription.push(record);
+      else this.deliveriesBySubscription.set(record.subscriptionId, [record]);
+    }
+  }
+
+  private recordSuccess(subscription: WebhookSubscription): void {
+    subscription.consecutiveFailures = 0;
+  }
+
+  private recordFailure(subscription: WebhookSubscription): void {
+    subscription.consecutiveFailures += 1;
+    if (
+      this.disableAfterFailures > 0 &&
+      subscription.consecutiveFailures >= this.disableAfterFailures &&
+      subscription.disabledReason !== 'consecutive_failures'
+    ) {
+      subscription.active = false;
+      subscription.disabledReason = 'consecutive_failures';
+      subscription.updatedAt = new Date(this.now()).toISOString();
+      console.warn(`[webhooks] disabling subscription ${subscription.id} after ${subscription.consecutiveFailures} consecutive failed deliveries`);
+    }
   }
 
   startRetryRunner(intervalMs: number): { stop: () => void } {
@@ -682,8 +973,22 @@ export class WebhookManager {
   }
 
   private trimHistory() {
-    while (this.deliveries.size > this.maxHistory) {
-      const oldestId = this.deliveries.keys().next().value as string;
+    // Pending deliveries are exempt: the cap applies to terminal history
+    // only, so a burst cannot evict a delivery awaiting retry.
+    let terminal = 0;
+    for (const delivery of this.deliveries.values()) {
+      if (delivery.status !== 'pending') terminal += 1;
+    }
+    while (terminal > this.maxHistory) {
+      let oldestId: string | undefined;
+      for (const [id, delivery] of this.deliveries) {
+        if (delivery.status !== 'pending') {
+          oldestId = id;
+          break;
+        }
+      }
+      if (oldestId === undefined) break;
+      terminal -= 1;
       const oldest = this.deliveries.get(oldestId);
       this.deliveries.delete(oldestId);
       this.payloads.delete(oldestId);
