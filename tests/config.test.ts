@@ -1,5 +1,5 @@
 import { config, NETWORK_PASSPHRASES } from '../src/config';
-import { envInt } from '../src/config';
+import { config, envInt, explorerUrl } from '../src/config';
 
 const NUMERIC_ENV_VARS = [
   'TX_TIMEOUT_SECONDS',
@@ -112,6 +112,33 @@ describe('envInt', () => {
       expect(() => envInt(TEST_VAR, { default: 10, allowZero: true })).toThrow(`Invalid ${TEST_VAR}: "${raw}"`);
     },
   );
+});
+
+describe('explorerUrl network mapping', () => {
+  const originalNetwork = process.env.STELLAR_NETWORK;
+
+  afterEach(() => {
+    if (originalNetwork === undefined) delete process.env.STELLAR_NETWORK;
+    else process.env.STELLAR_NETWORK = originalNetwork;
+  });
+
+  const CONTRACT_ID = 'CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W';
+
+  it.each([
+    ['testnet', 'testnet'],
+    ['mainnet', 'public'],
+    ['public', 'public'],
+    ['futurenet', 'futurenet'],
+  ])('maps %s to the %s explorer segment', (network, segment) => {
+    config.network = network;
+    expect(explorerUrl()).toBe(`https://stellar.expert/explorer/${segment}/contract/${CONTRACT_ID}`);
+    expect(explorerUrl('C123')).toBe(`https://stellar.expert/explorer/${segment}/contract/C123`);
+  });
+
+  it.each(['local', 'unknown-network'])('returns null for %s', (network) => {
+    config.network = network;
+    expect(explorerUrl()).toBeNull();
+  });
 });
 
 describe('config numeric environment variables', () => {

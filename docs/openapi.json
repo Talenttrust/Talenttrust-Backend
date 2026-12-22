@@ -3592,7 +3592,8 @@
                       "type": "string"
                     },
                     "explorer": {
-                      "type": "string"
+                      "type": "string",
+                      "nullable": true
                     },
                     "paused": {
                       "type": "boolean"
@@ -10509,7 +10510,8 @@
                 "type": "string"
               },
               "explorer": {
-                "type": "string"
+                "type": "string",
+                "nullable": true
               }
             }
           },
