@@ -563,6 +563,7 @@ export class WebhookManager {
       throw new HttpError(409, 'delivery_pending', 'Webhook delivery is still pending');
     }
     const delivery = this.recordDelivery(subscription, original.eventId, original.eventType, body, original.id);
+    void this.attempt(subscription, delivery);
     if (subscription.ordered) {
       this.enqueueOrdered(subscription.id, delivery);
       void this.drainOrderedQueue(subscription.id);
@@ -580,7 +581,7 @@ export class WebhookManager {
       await this.drainOrderedQueue(subscription.id);
       return;
     }
-    await this.attempt(subscription, delivery, body);
+    await this.attempt(subscription, delivery);
   }
 
   private enqueueOrdered(subscriptionId: string, delivery: WebhookDeliveryRecord): void {
@@ -655,68 +656,90 @@ export class WebhookManager {
     return delivery;
   }
 
-  private async attempt(subscription: WebhookSubscription, delivery: WebhookDelivery, body: string): Promise<void> {
+  private async attemptOnce(
+    subscription: Pick<WebhookSubscription, 'url' | 'secret' | 'previousSecret' | 'previousExpiresAt'>,
+    delivery: WebhookDelivery,
+    body: string,
+  ): Promise<{ status: 'success' } | { status: 'failed' } | { status: 'retry'; delayMs: number }> {
+    delivery.attempts += 1;
+    delivery.updatedAt = new Date(this.now()).toISOString();
+    let retryAfterMs: number | undefined;
+    try {
+      const url = await validateWebhookUrl(subscription.url, undefined, this.resolver);
+      const timestamp = this.now();
+      const signatureHeader = buildSignatureHeader(
+        subscription.secret,
+        subscription.previousSecret,
+        subscription.previousExpiresAt,
+        timestamp,
+        body,
+        this.now(),
+      );
+
+      const response = await this.httpClient(
+        url,
+        body,
+        {
+          'Content-Type': 'application/json',
+          'X-Signature': signatureHeader,
+          'X-Timestamp': String(timestamp),
+          'X-Event-Type': delivery.eventType,
+          'X-Event-ID': delivery.eventId,
+          'X-Delivery-ID': delivery.id,
+        },
+        5000,
+      );
+      delivery.statusCode = response.statusCode;
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        delivery.status = 'success';
+        delivery.nextAttemptAt = null;
+        return { status: 'success' };
+      }
+      delivery.lastError = `HTTP ${response.statusCode}`;
+      const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
+      if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
+        delivery.status = 'failed';
+        delivery.nextAttemptAt = null;
+        return { status: 'failed' };
+            'X-Event-Sequence': String(delivery.sequence),
+      }
+      retryAfterMs = response.retryAfterMs;
+    } catch (error) {
+      delivery.lastError = error instanceof Error ? error.message : 'delivery failed';
+    }
+
+    if (delivery.attempts < this.maxAttempts) {
+      const base = Math.min(30_000, 1_000 * 2 ** (delivery.attempts - 1));
+      const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
+      const delayMs = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
+      delivery.nextAttemptAt = new Date(this.now() + delayMs).toISOString();
+      return { status: 'retry', delayMs };
+    }
+
+    delivery.status = 'failed';
+    delivery.nextAttemptAt = null;
+    return { status: 'failed' };
+  }
+
+  private async attempt(subscription: WebhookSubscription, delivery: WebhookDelivery): Promise<void> {
+    const body = this.payloads.get(delivery.id);
+    if (body === undefined) {
+      delivery.status = 'failed';
+      delivery.nextAttemptAt = null;
+      this.trimHistory();
+      return;
+    }
 
     while (delivery.attempts < this.maxAttempts) {
-      delivery.attempts += 1;
-      delivery.updatedAt = new Date(this.now()).toISOString();
-      let retryAfterMs: number | undefined;
-      try {
-        const url = await validateWebhookUrl(subscription.url, undefined, this.resolver);
-        const timestamp = this.now();
-        const signatureHeader = buildSignatureHeader(
-          subscription.secret,
-          subscription.previousSecret,
-          subscription.previousExpiresAt,
-          timestamp,
-          body,
-          this.now(),
-        );
-
-        const response = await this.httpClient(
-          url,
-          body,
-          {
-            'Content-Type': 'application/json',
-            'X-Signature': signatureHeader,
-            'X-Timestamp': String(timestamp),
-            'X-Event-Type': delivery.eventType,
-            'X-Event-ID': delivery.eventId,
-            'X-Delivery-ID': delivery.id,
-            'X-Event-Sequence': String(delivery.sequence),
-          },
-          5000,
-        );
-        delivery.statusCode = response.statusCode;
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          delivery.status = 'success';
-          delivery.nextAttemptAt = null;
-          this.trimHistory();
-          return;
-        }
-        delivery.lastError = `HTTP ${response.statusCode}`;
-        const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
-        if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
-          delivery.status = 'failed';
-          delivery.nextAttemptAt = null;
-          break;
-        }
-        retryAfterMs = response.retryAfterMs;
-      } catch (error) {
-        delivery.lastError = error instanceof Error ? error.message : 'delivery failed';
+      const outcome = await this.attemptOnce(subscription, delivery, body);
+      if (outcome.status === 'success' || outcome.status === 'failed') {
+        this.trimHistory();
+        return;
       }
-
-      if (delivery.attempts < this.maxAttempts) {
-        const base = Math.min(30_000, 1_000 * 2 ** (delivery.attempts - 1));
-        const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
-        const delay = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
-        delivery.nextAttemptAt = new Date(this.now() + delay).toISOString();
-
-        if (this.queueRetriesOnly) {
-          return;
-        }
-        await this.sleep(delay);
+      if (this.queueRetriesOnly) {
+        return;
       }
+      await this.sleep(outcome.delayMs);
     }
     delivery.status = 'failed';
     delivery.nextAttemptAt = null;
@@ -763,75 +786,21 @@ export class WebhookManager {
     const subscriptionsToDrain = new Set<string>();
 
     const deliverOne = async (record: WebhookDeliveryRecord): Promise<void> => {
-      record.attempts += 1;
-      record.updatedAt = new Date(this.now()).toISOString();
-      let retryAfterMs: number | undefined;
-
-      try {
-        const url = await validateWebhookUrl(record.url, undefined, this.resolver);
-        const body = JSON.stringify(record.event);
-        const timestamp = this.now();
-        const signatureHeader = buildSignatureHeader(
-          record.secret,
-          record.previousSecret,
-          record.previousExpiresAt,
-          timestamp,
-          body,
-          this.now(),
-        );
-
-        const response = await this.httpClient(
-          url,
-          body,
-          {
-            'Content-Type': 'application/json',
-            'X-Signature': signatureHeader,
-            'X-Timestamp': String(timestamp),
-            'X-Event-Type': record.event.eventType,
-            'X-Event-ID': record.event.eventId,
-            'X-Delivery-ID': record.id,
+      const body = this.payloads.get(record.id);
+      if (body === undefined) {
             'X-Event-Sequence': String(record.sequence),
-          },
-          5000,
-        );
-
-        record.statusCode = response.statusCode;
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          record.status = 'success';
-          record.nextAttemptAt = null;
-          succeeded += 1;
           const queue = this.orderedQueues.get(record.subscriptionId);
           if (queue && queue[0]?.id === record.id) {
             queue.shift();
             subscriptionsToDrain.add(record.subscriptionId);
           }
           return;
-        }
-
-        record.lastError = `HTTP ${response.statusCode}`;
-        const retryable = response.statusCode === 408 || response.statusCode === 425 || response.statusCode === 429;
-        if (response.statusCode >= 400 && response.statusCode < 500 && !retryable) {
-          record.status = 'failed';
-          record.nextAttemptAt = null;
-          failed += 1;
           const queue = this.orderedQueues.get(record.subscriptionId);
           if (queue && queue[0]?.id === record.id) {
             queue.shift();
             subscriptionsToDrain.add(record.subscriptionId);
           }
           return;
-        }
-        retryAfterMs = response.retryAfterMs;
-      } catch (error) {
-        record.lastError = error instanceof Error ? error.message : 'delivery failed';
-      }
-
-      if (record.attempts < this.maxAttempts) {
-        const base = Math.min(30_000, 1_000 * 2 ** (record.attempts - 1));
-        const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));
-        const delay = retryAfterMs !== undefined ? Math.min(30_000, retryAfterMs) : backoff;
-        record.nextAttemptAt = new Date(this.now() + delay).toISOString();
-      } else {
         record.status = 'failed';
         record.nextAttemptAt = null;
         failed += 1;
@@ -840,6 +809,7 @@ export class WebhookManager {
           queue.shift();
           subscriptionsToDrain.add(record.subscriptionId);
         }
+        continue;
       }
     };
 
@@ -876,6 +846,9 @@ export class WebhookManager {
 
     if (subscriptionsToDrain.size > 0) {
       await Promise.all([...subscriptionsToDrain].map((subscriptionId) => this.drainOrderedQueue(subscriptionId)));
+      const outcome = await this.attemptOnce(record, record, body);
+      if (outcome.status === 'success') succeeded += 1;
+      else if (outcome.status === 'failed') failed += 1;
     }
 
     this.trimHistory();
