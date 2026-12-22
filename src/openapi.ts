@@ -833,10 +833,14 @@ const spec = {
         summary: 'Exchange a signed challenge for a bearer token',
         description:
           'Verifies the HMAC, challenge expiry, address match, and ed25519 signature. ' +
+          'Accepts a raw signature over the challenge UTF-8 bytes or a SEP-53 signed-message signature ' +
+          '(SHA-256("Stellar Signed Message:\\n" + challenge)). Supply `signatureScheme` to restrict verification ' +
+          'to one scheme; otherwise both are tried and the response reports the matched scheme. ' +
           'Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.',
         requestBody: { required: true, content: json({ $ref: '#/components/schemas/TokenRequest' }) },
         responses: {
           ...ok('Token issued.', { $ref: '#/components/schemas/TokenResponse' }),
+          400: errorResponse('invalid_address / invalid_challenge / invalid_signature / invalid_signature_scheme.'),
           401: errorResponse('invalid_challenge / challenge_expired / challenge_replayed / invalid_signature.'),
           429: errorResponse('Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After'),
         },
@@ -2171,7 +2175,11 @@ const spec = {
         required: ['address', 'challenge', 'expiresAt'],
         properties: {
           address: { type: 'string' },
-          challenge: { type: 'string', description: 'Sign these exact UTF-8 bytes with the wallet key.' },
+          challenge: {
+            type: 'string',
+            description:
+              'Sign these exact UTF-8 bytes (raw scheme) or sign SHA-256("Stellar Signed Message:\\n" + challenge) per SEP-53.',
+          },
           expiresAt: { type: 'string', format: 'date-time' },
         },
       },
@@ -2181,15 +2189,31 @@ const spec = {
         properties: {
           address: { type: 'string' },
           challenge: { type: 'string' },
-          signature: { type: 'string', description: 'Base64 ed25519 signature over the challenge string.' },
+          signature: {
+            type: 'string',
+            description:
+              'Base64 ed25519 signature: raw bytes over the challenge string or a SEP-53 signed-message signature.',
+          },
+          signatureScheme: {
+            type: 'string',
+            enum: ['raw', 'sep53'],
+            description:
+              'Optional. Restrict verification to `raw` (challenge bytes) or `sep53` (SHA-256 of "Stellar Signed Message:\\n" + challenge). When omitted both schemes are accepted.',
+          },
         },
       },
       TokenResponse: {
         type: 'object',
+        required: ['token', 'tokenType', 'expiresAt', 'signatureScheme'],
         properties: {
           token: { type: 'string' },
           tokenType: { type: 'string', enum: ['Bearer'] },
           expiresAt: { type: 'string', format: 'date-time' },
+          signatureScheme: {
+            type: 'string',
+            enum: ['raw', 'sep53'],
+            description: 'Signature scheme that verified the submitted challenge signature.',
+          },
         },
       },
       DriftItem: {

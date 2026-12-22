@@ -54,9 +54,10 @@ import { ChainReader, SorobanRpcChainReader } from './chain';
 import { buildEscrowTransaction, TxBuildError, type RpcClient } from './stellar/escrowTxBuilder';
 import { createRegistry, createRateLimitStoreErrorsCounter, type Registry, HTTP_DURATION_BUCKETS } from './metrics';
 import { bearerToken, secureEqual } from './utils/secureCompare';
-import { StrKey, Keypair } from '@stellar/stellar-sdk';
+import { StrKey } from '@stellar/stellar-sdk';
 import { randomBytes } from 'crypto';
 import { buildChallenge, verifyChallenge, consumeNonce } from './auth/challenge';
+import { isSignatureScheme, verifyChallengeSignature } from './auth/signature';
 import { issueWalletToken } from './auth/jwt';
 import { createRequireAuth, WalletAuthRequest } from './auth/middleware';
 import { InMemoryAuthStateStore, type AuthStateStore } from './auth/revocation';
@@ -606,12 +607,12 @@ export function createApp(
     }),
   );
 
-  // POST /api/v1/auth/token  { address, challenge, signature }
+  // POST /api/v1/auth/token  { address, challenge, signature, signatureScheme? }
   v1.post(
     '/auth/token',
     rateLimit('auth'),
     wrap(async (req) => {
-      const { address, challenge, signature } = req.body ?? {};
+      const { address, challenge, signature, signatureScheme } = req.body ?? {};
       if (!isValidStellarAddress(address)) {
         throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar GÃ¢â‚¬Â¦ public key');
       }
@@ -621,6 +622,9 @@ export function createApp(
       if (typeof signature !== 'string' || !signature) {
         throw new HttpError(400, 'invalid_signature', 'signature is required');
       }
+      if (signatureScheme !== undefined && !isSignatureScheme(signatureScheme)) {
+        throw new HttpError(400, 'invalid_signature_scheme', 'signatureScheme must be "raw" or "sep53"');
+      }
 
       // Verify the challenge HMAC, expiry, and address match before checking signature.
       const result = await verifyChallenge(challenge, address, auth.secret, auth.now, {
@@ -629,14 +633,9 @@ export function createApp(
       });
       if (!result.ok) throw new HttpError(401, result.error, 'Challenge verification failed');
 
-      // Verify the ed25519 signature over the exact challenge string.
-      let sigValid = false;
-      try {
-        sigValid = Keypair.fromPublicKey(address).verify(Buffer.from(challenge, 'utf-8'), Buffer.from(signature, 'base64'));
-      } catch {
-        sigValid = false;
-      }
-      if (!sigValid) throw new HttpError(401, 'invalid_signature', 'Signature verification failed');
+      // Verify either the raw-bytes signature or the SEP-53 signed-message signature.
+      const verified = verifyChallengeSignature(address, challenge, signature, signatureScheme);
+      if (!verified.ok) throw new HttpError(401, 'invalid_signature', 'Signature verification failed');
 
       // Atomically consume the nonce so concurrent or replayed requests produce at most one token.
       const remainingTtlMs = Math.max(1, (result.payload.exp + 1) * 1000 - auth.now());
@@ -644,7 +643,7 @@ export function createApp(
       if (!acquired) throw new HttpError(401, 'challenge_replayed', 'Challenge verification failed');
 
       const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now);
-      return { token, tokenType: 'Bearer', expiresAt };
+      return { token, tokenType: 'Bearer', expiresAt, signatureScheme: verified.scheme };
     }),
   );
 

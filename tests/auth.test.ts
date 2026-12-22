@@ -2,8 +2,9 @@ import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
 import { createApp } from '../src/app';
 import { EscrowStore, HttpError } from '../src/store';
-import { authHeader } from './helpers/auth';
+import { authHeader, signChallenge } from './helpers/auth';
 import { buildChallenge, verifyChallenge, consumeNonce, resetNonces, CHALLENGE_TTL_SECONDS } from '../src/auth/challenge';
+import { verifyChallengeSignature } from '../src/auth/signature';
 import { issueWalletToken, verifyWalletToken, WALLET_TOKEN_TTL } from '../src/auth/jwt';
 import { TokenRevocationList, InMemoryAuthStateStore, type AuthStateStore } from '../src/auth/revocation';
 import { randomBytes } from 'crypto';
@@ -72,7 +73,7 @@ describe('wallet-signature auth', () => {
   // ---------------------------------------------------------------------------
 
   describe('POST /api/v1/auth/token', () => {
-    it('issues a bearer token for a valid signature', async () => {
+    it('issues a bearer token for a valid raw signature and reports raw', async () => {
       const { app } = makeApp();
       const kp = Keypair.random();
       const headers = await authHeader(kp, app);
@@ -81,6 +82,113 @@ describe('wallet-signature auth', () => {
       // Verify the token works on a protected route
       const contractsRes = await request(app).get('/api/v1/contracts');
       expect(contractsRes.status).toBe(200);
+
+      const challengeRes = await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+      const { challenge } = challengeRes.body;
+      const signature = signChallenge(kp, challenge, 'raw');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(200);
+      expect(res.body.signatureScheme).toBe('raw');
+    });
+
+    it('issues a bearer token for a SEP-53 signed-message signature and reports sep53', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challengeRes = await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`);
+      const { challenge } = challengeRes.body;
+      const signature = signChallenge(kp, challenge, 'sep53');
+
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(200);
+      expect(res.body.tokenType).toBe('Bearer');
+      expect(res.body.token).toEqual(expect.any(String));
+      expect(res.body.expiresAt).toEqual(expect.any(String));
+      expect(res.body.signatureScheme).toBe('sep53');
+    });
+
+    it('signatureScheme=sep53 accepts a SEP-53 signature and rejects a raw signature', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const sepChallenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const sepSignature = signChallenge(kp, sepChallenge, 'sep53');
+      const sepRes = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: sepChallenge, signature: sepSignature, signatureScheme: 'sep53' });
+      expect(sepRes.status).toBe(200);
+      expect(sepRes.body.signatureScheme).toBe('sep53');
+
+      const rawChallenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const rawSignature = signChallenge(kp, rawChallenge, 'raw');
+      const rawRes = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: rawChallenge, signature: rawSignature, signatureScheme: 'sep53' });
+      expect(rawRes.status).toBe(401);
+      expect(rawRes.body.error).toBe('invalid_signature');
+
+      // The rejected attempt must not consume the challenge nonce.
+      const rawResRetry = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge: rawChallenge, signature: rawSignature, signatureScheme: 'raw' });
+      expect(rawResRetry.status).toBe(200);
+      expect(rawResRetry.body.signatureScheme).toBe('raw');
+    });
+
+    it('signatureScheme=raw rejects a SEP-53 signature', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(kp, challenge, 'sep53');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature, signatureScheme: 'raw' });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_signature');
+    });
+
+    it('returns 401 invalid_signature for a SEP-53 signature from the wrong key', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const other = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(other, challenge, 'sep53');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('invalid_signature');
+    });
+
+    it('returns 400 invalid_signature_scheme for an unknown scheme', async () => {
+      const { app } = makeApp();
+      const kp = Keypair.random();
+      const challenge = (await request(app).get(`/api/v1/auth/challenge?address=${kp.publicKey()}`)).body.challenge;
+      const signature = signChallenge(kp, challenge, 'raw');
+      const res = await request(app)
+        .post('/api/v1/auth/token')
+        .send({ address: kp.publicKey(), challenge, signature, signatureScheme: 'webauthn' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_signature_scheme');
+    });
+
+    it('verifyChallengeSignature reports the matched scheme and honours restrictions', () => {
+      const kp = Keypair.random();
+      const challenge = 'talenttrust-auth:unit-test-challenge';
+      const rawSig = signChallenge(kp, challenge, 'raw');
+      const sep53Sig = signChallenge(kp, challenge, 'sep53');
+
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, rawSig)).toEqual({ ok: true, scheme: 'raw' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig)).toEqual({ ok: true, scheme: 'sep53' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig, 'sep53')).toEqual({ ok: true, scheme: 'sep53' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, rawSig, 'sep53')).toEqual({ ok: false, reason: 'invalid_signature' });
+      expect(verifyChallengeSignature(kp.publicKey(), challenge, sep53Sig, 'raw')).toEqual({ ok: false, reason: 'invalid_signature' });
+      expect(verifyChallengeSignature(Keypair.random().publicKey(), challenge, sep53Sig)).toEqual({
+        ok: false,
+        reason: 'invalid_signature',
+      });
     });
 
     it('marks the token response no-store on success and error', async () => {
