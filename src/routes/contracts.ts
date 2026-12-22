@@ -24,6 +24,7 @@ import {
   getContractEtag,
   getContractsListEtag,
   id,
+  isValidStellarAddress,
   jsonObjectBody,
   parseFields,
   parseFilters,
@@ -214,6 +215,9 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
         const as = req.query.as;
         if (as !== undefined && (typeof as !== 'string' || !as.trim())) {
           throw new HttpError(400, 'invalid_actor', 'as must be a non-empty address string');
+        }
+        if (as !== undefined && !isValidStellarAddress(as)) {
+          throw new HttpError(400, 'invalid_address', 'as must be a valid Stellar public key (G...)');
         }
         return store.allowedActions(contractId, as as string | undefined);
       }),

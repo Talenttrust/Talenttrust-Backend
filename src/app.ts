@@ -718,9 +718,12 @@ export function createApp(
   // --- Per-address activity statements ---
   const parseStatementParams = (req: Request) => {
     const address = req.params.address;
+    if (!isValidStellarAddress(address)) {
+      throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar public key (G...)');
+    }
     const MAX_RANGE_MS = 3 * 365.25 * 24 * 60 * 60 * 1000; // ~3 years
     const DEFAULT_RANGE_MS = 365 * 24 * 60 * 60 * 1000; // 365 days
-    const toDate = req.query.to ? new Date(String(req.query.to)) : new Date(Date.now());
+    const toDate = req.query.to ? new Date(String(req.query.to)) : new Date(store.currentTime());
     const fromDate = req.query.from ? new Date(String(req.query.from)) : new Date(toDate.getTime() - DEFAULT_RANGE_MS);
     if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
       throw new HttpError(400, 'invalid_range', 'from and to must be valid ISO dates');
