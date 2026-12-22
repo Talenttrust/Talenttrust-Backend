@@ -141,6 +141,8 @@ export const config = {
   txRetryAfterSeconds: envInt('TX_RETRY_AFTER_SECONDS', { default: 5 }),
   /** Maximum audit entries retained in memory before oldest entries are evicted. */
   auditMaxEntries: envInt('AUDIT_MAX_ENTRIES', { default: 100_000 }),
+  /** Maximum indexed events retained in memory before oldest events are evicted. */
+  indexerMaxEvents: envInt('INDEXER_MAX_EVENTS', { default: 10_000 }),
 };
 
 export const explorerUrl = (id: string = config.contractId) =>
