@@ -224,6 +224,7 @@ export function createApp(deps: AppDeps = {}) {
   };
   /** Dispute queue: ADMIN_READ_TOKEN bearer or a scoped API key with `admin:read`. */
   const requireAdminRead = createRequireAdminRead(apiKeys, apiKeyAuthOptions);
+  const webhooks = new WebhookManager(store.events, { disableAfterFailures: config.webhookDisableAfterFailures });
   const webhooks = deps.webhooks ?? new WebhookManager(store.events);
   let chainReadClient: ChainReadClient | undefined = deps.chainReadClient;
   const chainClient = () => (chainReadClient ??= new SorobanChainReadClient());

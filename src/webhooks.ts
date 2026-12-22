@@ -15,6 +15,8 @@ export interface WebhookSubscriptionPublic {
   filter?: WebhookSubscriptionFilter;
   ordered: boolean;
   active: boolean;
+  consecutiveFailures: number;
+  disabledReason?: 'consecutive_failures';
   createdAt: string;
   updatedAt: string;
   previousExpiresAt?: string;
@@ -134,6 +136,7 @@ export interface WebhookManagerOptions {
   maxHistory?: number;
   maxAttempts?: number;
   queueRetriesOnly?: boolean;
+  disableAfterFailures?: number;
 }
 
 /** Parses an IPv4 literal into its octets, or null when it is not a dotted-quad. */
@@ -398,6 +401,7 @@ export class WebhookManager {
   private readonly maxHistory: number;
   private readonly maxAttempts: number;
   private readonly queueRetriesOnly: boolean;
+  private readonly disableAfterFailures: number;
 
   constructor(events: StoreEventEmitter, options: WebhookManagerOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -408,6 +412,7 @@ export class WebhookManager {
     this.maxHistory = options.maxHistory ?? 1000;
     this.maxAttempts = options.maxAttempts ?? 6;
     this.queueRetriesOnly = options.queueRetriesOnly ?? (options.sleep === undefined);
+    this.disableAfterFailures = options.disableAfterFailures ?? 20;
     events.on((event) => { void this.dispatch(event); });
   }
 
@@ -417,6 +422,7 @@ export class WebhookManager {
     const url = await validateWebhookUrl(String(input.url ?? ''), undefined, this.resolver);
     const events = this.parseEvents(input.events ?? input.eventType);
     const now = new Date(this.now()).toISOString();
+    const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), active: true, consecutiveFailures: 0, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
     const subscription: WebhookSubscription = { id: randomUUID(), url: url.toString(), events, ...(filter ? { filter } : {}), ordered, active: true, secret: `whsec_${randomBytes(32).toString('base64')}`, createdAt: now, updatedAt: now };
     this.subscriptions.set(subscription.id, subscription);
     return { subscription: publicSubscription(subscription), secret: subscription.secret };
@@ -454,6 +460,10 @@ export class WebhookManager {
     if (input.active !== undefined) {
       if (typeof input.active !== 'boolean') throw new HttpError(400, 'invalid_active', 'active must be boolean');
       subscription.active = input.active;
+      if (input.active) {
+        subscription.consecutiveFailures = 0;
+        delete subscription.disabledReason;
+      }
     }
     subscription.updatedAt = new Date(this.now()).toISOString();
     return publicSubscription(subscription);
@@ -676,6 +686,7 @@ export class WebhookManager {
         this.now(),
       );
 
+          this.recordSuccess(subscription);
       const response = await this.httpClient(
         url,
         body,
@@ -743,6 +754,7 @@ export class WebhookManager {
     }
     delivery.status = 'failed';
     delivery.nextAttemptAt = null;
+    this.recordFailure(subscription);
     this.trimHistory();
   }
 
@@ -774,6 +786,10 @@ export class WebhookManager {
       return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     });
 
+          const subscription = this.subscriptions.get(record.subscriptionId);
+          if (subscription) this.recordSuccess(subscription);
+          const subscription = this.subscriptions.get(record.subscriptionId);
+          if (subscription) this.recordFailure(subscription);
     const batch = dueDeliveries.slice(0, limit);
     const pending = [...batch];
     const inFlightSubscriptions = new Set<string>();
@@ -803,6 +819,8 @@ export class WebhookManager {
           return;
         record.status = 'failed';
         record.nextAttemptAt = null;
+        const subscription = this.subscriptions.get(record.subscriptionId);
+        if (subscription) this.recordFailure(subscription);
         failed += 1;
         const queue = this.orderedQueues.get(record.subscriptionId);
         if (queue && queue[0]?.id === record.id) {
@@ -922,6 +940,24 @@ export class WebhookManager {
       const perSubscription = this.deliveriesBySubscription.get(record.subscriptionId);
       if (perSubscription) perSubscription.push(record);
       else this.deliveriesBySubscription.set(record.subscriptionId, [record]);
+    }
+  }
+
+  private recordSuccess(subscription: WebhookSubscription): void {
+    subscription.consecutiveFailures = 0;
+  }
+
+  private recordFailure(subscription: WebhookSubscription): void {
+    subscription.consecutiveFailures += 1;
+    if (
+      this.disableAfterFailures > 0 &&
+      subscription.consecutiveFailures >= this.disableAfterFailures &&
+      subscription.disabledReason !== 'consecutive_failures'
+    ) {
+      subscription.active = false;
+      subscription.disabledReason = 'consecutive_failures';
+      subscription.updatedAt = new Date(this.now()).toISOString();
+      console.warn(`[webhooks] disabling subscription ${subscription.id} after ${subscription.consecutiveFailures} consecutive failed deliveries`);
     }
   }
 

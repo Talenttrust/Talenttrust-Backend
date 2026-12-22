@@ -119,6 +119,8 @@ export const config = {
   indexerIntervalMs: nonNegativeIntEnv('INDEXER_INTERVAL_MS', 0),
   /** Retry interval for background webhook delivery runner (0 = disabled; serverless uses the cron). */
   webhookRetryIntervalMs: nonNegativeIntEnv('WEBHOOK_RETRY_INTERVAL_MS', 0),
+  /** Consecutive finally-failed deliveries before disabling a webhook subscription (0 = never). */
+  webhookDisableAfterFailures: nonNegativeIntEnv('WEBHOOK_DISABLE_AFTER_FAILURES', 20),
   /** Per-check timeout for /health/ready. */
   healthCheckTimeoutMs: envInt('HEALTH_CHECK_TIMEOUT_MS', { default: 2000 }),
   /** How long /health/ready reuses the last result (single-flight in between). */

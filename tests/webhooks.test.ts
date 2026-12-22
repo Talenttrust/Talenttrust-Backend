@@ -131,6 +131,103 @@ describe('webhook delivery', () => {
     expect((await manager.history(created.subscription.id))[0]).toMatchObject({ status: 'failed', attempts: 6, statusCode: 503 });
   });
 
+  it('disables a subscription after consecutive finally-failed deliveries and re-enables it on PATCH', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const client = jest.fn(async () => ({ statusCode: 503 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => undefined,
+      random: () => 0.5,
+      disableAfterFailures: 2,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const id = created.subscription.id;
+    expect(created.subscription).toMatchObject({ active: true, consecutiveFailures: 0 });
+
+    events.emit('contract.created', {});
+    await waitFor(() => manager.history(id)[0]?.status === 'failed');
+    expect(manager.get(id)).toMatchObject({ active: true, consecutiveFailures: 1 });
+
+    events.emit('contract.cancelled', {});
+    await waitFor(() => manager.history(id).length === 2 && manager.history(id)[0]?.status === 'failed');
+    expect(manager.get(id)).toMatchObject({
+      active: false,
+      consecutiveFailures: 2,
+      disabledReason: 'consecutive_failures',
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('disabling subscription'));
+
+    await expect(manager.update(id, { active: true })).resolves.toMatchObject({
+      active: true,
+      consecutiveFailures: 0,
+    });
+    expect(manager.get(id)).not.toHaveProperty('disabledReason');
+    warn.mockRestore();
+  });
+
+  it('resets consecutive failures after a successful delivery', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const statuses = [
+      ...Array.from({ length: 6 }, () => 503),
+      200,
+      ...Array.from({ length: 6 }, () => 503),
+      ...Array.from({ length: 6 }, () => 503),
+    ];
+    const client = jest.fn(async () => ({ statusCode: statuses.shift() ?? 500 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => undefined,
+      random: () => 0.5,
+      disableAfterFailures: 2,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const id = created.subscription.id;
+
+    events.emit('contract.created', {});
+    await waitFor(() => manager.history(id)[0]?.status === 'failed');
+    expect(manager.get(id).consecutiveFailures).toBe(1);
+
+    events.emit('contract.updated', {});
+    await waitFor(() => manager.history(id).length === 2 && manager.history(id)[0]?.status === 'success');
+    expect(manager.get(id).consecutiveFailures).toBe(0);
+
+    events.emit('contract.cancelled', {});
+    await waitFor(() => manager.history(id).length === 3 && manager.history(id)[0]?.status === 'failed');
+    expect(manager.get(id)).toMatchObject({ active: true, consecutiveFailures: 1 });
+
+    events.emit('contract.funded', {});
+    await waitFor(() => manager.history(id).length === 4 && manager.history(id)[0]?.status === 'failed');
+    expect(manager.get(id)).toMatchObject({
+      active: false,
+      consecutiveFailures: 2,
+      disabledReason: 'consecutive_failures',
+    });
+    warn.mockRestore();
+  });
+
+  it('never disables subscriptions when disableAfterFailures is zero', async () => {
+    const client = jest.fn(async () => ({ statusCode: 503 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      sleep: async () => undefined,
+      random: () => 0.5,
+      disableAfterFailures: 0,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    const id = created.subscription.id;
+
+    events.emit('contract.created', {});
+    await waitFor(() => manager.history(id)[0]?.status === 'failed');
+    events.emit('contract.cancelled', {});
+    await waitFor(() => manager.history(id).length === 2 && manager.history(id)[0]?.status === 'failed');
+
+    expect(manager.get(id)).toMatchObject({ active: true, consecutiveFailures: 2 });
+    expect(manager.get(id)).not.toHaveProperty('disabledReason');
+  });
+
   it('retries 429 then succeeds on attempt 2', async () => {
     const responses = [429, 200];
     const client = jest.fn(async () => ({ statusCode: responses.shift() ?? 500 }));
@@ -476,6 +573,12 @@ describe('webhook management routes', () => {
     const response = await request(createApp({ store: new EscrowStore() })).get('/openapi.json').expect(200);
     expect(response.body.openapi).toBe('3.0.3');
     expect(response.body.paths['/api/v1/webhook-subscriptions']).toBeDefined();
+    expect(response.body.components.schemas.WebhookSubscription.properties).toMatchObject({
+      consecutiveFailures: { type: 'integer', minimum: 0, default: 0 },
+      disabledReason: { type: 'string', enum: ['consecutive_failures'] },
+    });
+    expect(response.body.paths['/api/v1/webhook-subscriptions/{id}'].patch.requestBody.content['application/json'].schema.properties.active)
+      .toMatchObject({ type: 'boolean' });
   });
 
   it('documents the delivery history limit and status query parameters', async () => {

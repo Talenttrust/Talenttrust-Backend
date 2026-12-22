@@ -702,6 +702,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "active": {
+                    "type": "boolean",
+                    "description": "Set to true to re-enable and reset consecutive failure state"
+                  },
                   "filter": {
                     "allOf": [
                       {
@@ -8896,6 +8900,7 @@
           "url",
           "events",
           "active",
+          "consecutiveFailures",
           "createdAt",
           "updatedAt"
         ],
@@ -8919,6 +8924,17 @@
           "active": {
             "type": "boolean",
             "default": true
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "disabledReason": {
+            "type": "string",
+            "enum": [
+              "consecutive_failures"
+            ]
           },
           "createdAt": {
             "type": "string",
