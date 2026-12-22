@@ -90,6 +90,23 @@ describe('contract SSE stream', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it('streams contract.withdrawn when the contract is deleted', async () => {
+    const store = new EscrowStore();
+    const contract = store.create({ title: 'Draft scope', client: 'GA', freelancer: 'GB', milestones: [100] });
+    const app = createApp(store);
+    const { server, port } = await listen(app);
+    const stream = await connect(port, `/api/v1/contracts/${contract.id}/stream`);
+    const received = waitForText(stream, 'event: contract.withdrawn');
+    store.delete(contract.id, 'GA');
+    const text = await received;
+    expect(text).toContain(`"id":${contract.id}`);
+    expect(text).toContain('"title":"Draft scope"');
+    expect(text).toContain('"client":"GA"');
+    expect(text).toContain('"freelancer":"GB"');
+    stream.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it('caps connections and closes active streams during shutdown', async () => {
     const previousLimit = process.env.SSE_MAX_CONNECTIONS;
     process.env.SSE_MAX_CONNECTIONS = '1';

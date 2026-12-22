@@ -135,6 +135,7 @@ Supported event types (`WEBHOOK_EVENT_TYPES` in `src/events.ts`):
 - `dispute.raised`
 - `dispute.resolved`
 - `contract.cancelled`
+- `contract.withdrawn`
 - `reputation.issued`
 - `reputation.updated`
 - `contract.drift_detected`
