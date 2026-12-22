@@ -540,6 +540,8 @@ export class EscrowStore {
       self[method] = (...args: unknown[]) => {
         const contractId = method === 'create' ? undefined : (args[0] as number);
         const before = contractId === undefined ? undefined : this.auditState(contractId);
+        const beforeInternal = action === 'withdraw' && contractId !== undefined ? this.contracts.get(contractId) : undefined;
+        const beforePublic = beforeInternal ? publicContract(toPublic(beforeInternal)) : undefined;
         let result: unknown;
         try {
           result = original(...args);
@@ -550,14 +552,18 @@ export class EscrowStore {
         this.mutationRecorder(action, 'ok');
         const affectedId = contractId ?? (result as { id: number }).id;
         this.recordAudit(action as AuditAction, affectedId, before, args);
-        this.emitEvent(action, affectedId, args, result);
+        this.emitEvent(action, affectedId, args, result, beforePublic);
         return result;
       };
     }
   }
 
   /** Publish the webhook event for a successful mutation (dispute reasons stay confidential). */
-  private emitEvent(action: string, contractId: number, args: unknown[], result: unknown) {
+  private emitEvent(action: string, contractId: number, args: unknown[], result: unknown, beforePublic?: EscrowContract) {
+    if (action === 'withdraw') {
+      if (beforePublic) this.events.emit('contract.withdrawn', { contract: beforePublic });
+      return;
+    }
     const internal = this.contracts.get(contractId);
     if (!internal) return;
     const contract = publicContract(toPublic(internal));

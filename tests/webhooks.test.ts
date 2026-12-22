@@ -222,6 +222,45 @@ describe('webhook delivery', () => {
     await waitFor(() => client.mock.calls.length === 1);
     resolveDelivery();
   });
+
+  it('emits contract.withdrawn on delete and delivers to contract.withdrawn and * subscriptions', async () => {
+    const received: Array<{ url: string; body: { eventType: string; data: { contract: Record<string, unknown> } } }> = [];
+    const client = jest.fn(async (url: URL, body: string) => {
+      received.push({ url: url.toString(), body: JSON.parse(body) });
+      return { statusCode: 200 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: async () => undefined });
+    const specific = await manager.create({ url: 'http://localhost:12345/withdrawn', events: ['contract.withdrawn'] });
+    expect(specific.subscription.events).toEqual(['contract.withdrawn']);
+    await manager.create({ url: 'http://localhost:12345/all', events: ['*'] });
+
+    const store = new EscrowStore(events);
+    const contract = store.create({
+      title: 'Logo redesign',
+      client: 'GCLIENT1',
+      freelancer: 'GFREELANCER1',
+      milestones: [{ amount: 100 }],
+    });
+    await waitFor(() => received.some((r) => r.body.eventType === 'contract.created'));
+
+    store.delete(contract.id, 'GCLIENT1');
+    await waitFor(() => received.filter((r) => r.body.eventType === 'contract.withdrawn').length === 2);
+
+    const withdrawnDeliveries = received.filter((r) => r.body.eventType === 'contract.withdrawn');
+    expect(withdrawnDeliveries.map((d) => d.url).sort()).toEqual([
+      'http://localhost:12345/all',
+      'http://localhost:12345/withdrawn',
+    ]);
+    for (const delivery of withdrawnDeliveries) {
+      expect(delivery.body.data.contract).toMatchObject({
+        id: contract.id,
+        title: 'Logo redesign',
+        client: 'GCLIENT1',
+        freelancer: 'GFREELANCER1',
+      });
+    }
+  });
 });
 
 describe('webhook reserved address ranges', () => {
