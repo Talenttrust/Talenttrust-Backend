@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import { ZodError, ZodTypeAny } from 'zod';
 import { HttpError } from '../store';
+import { CREATE_CONTRACT_RULES } from './schemas';
 
 export interface ValidationDetail {
   path: string;
@@ -10,9 +11,13 @@ export interface ValidationDetail {
 type Location = 'params' | 'query' | 'body';
 
 function formatZodError(error: ZodError, prefix: Location): ValidationDetail[] {
-  return error.issues.map((issue) => {
+  return error.issues.flatMap((issue) => {
     const path = issue.path.map(String).join('.');
-    return { path: path ? `${prefix}.${path}` : prefix, message: issue.message };
+    if (issue.code === 'unrecognized_keys') {
+      const base = path ? `${prefix}.${path}` : prefix;
+      return issue.keys.map((key) => ({ path: `${base}.${key}`, message: issue.message }));
+    }
+    return [{ path: path ? `${prefix}.${path}` : prefix, message: issue.message }];
   });
 }
 
@@ -27,6 +32,18 @@ function isAmountIssue(path: readonly PropertyKey[]): boolean {
   return path.length >= 2 && path[path.length - 2] === 'milestones' && typeof last === 'number';
 }
 
+function isAddressIssue(loc: Location, issue: { path: readonly PropertyKey[]; message: string }): boolean {
+  if (issue.path.length !== 1) return false;
+  const field = issue.path[0];
+  if (loc === 'body') {
+    if (field === 'freelancer' && issue.message === CREATE_CONTRACT_RULES.distinctParties) return false;
+    return field === 'client' || field === 'freelancer' || field === 'token' || field === 'owner';
+  }
+  if (loc === 'query') return field === 'owner';
+  if (loc === 'params') return field === 'address';
+  return false;
+}
+
 /**
  * Validate params, query and body against strict Zod schemas. On failure the
  * request is rejected with 400 `validation_failed` and a `details` array that
@@ -38,6 +55,7 @@ export function validate(schemas: { params?: ZodTypeAny; query?: ZodTypeAny; bod
     const details: ValidationDetail[] = [];
     let amountOnly = true;
     let idOnly = true;
+    let addressOnly = true;
     const parsed: Partial<Record<Location, unknown>> = {};
     for (const loc of ['params', 'query', 'body'] as const) {
       const schema = schemas[loc];
@@ -50,12 +68,19 @@ export function validate(schemas: { params?: ZodTypeAny; query?: ZodTypeAny; bod
         details.push(...formatZodError(result.error, loc));
         if (loc !== 'body' || !result.error.issues.every((i) => isAmountIssue(i.path))) amountOnly = false;
         if (loc !== 'params' || !result.error.issues.every((i) => i.path.length === 1 && i.path[0] === 'id')) idOnly = false;
+        if (!result.error.issues.every((i) => isAddressIssue(loc, i))) addressOnly = false;
       }
     }
     if (details.length > 0) {
       const message = details.map((d) => `${d.path}: ${d.message}`).join('; ');
-      // Keep the established codes when the only problem is the amount or the path id.
-      const code = amountOnly ? 'invalid_amount' : idOnly ? 'invalid_id' : 'validation_failed';
+      // Keep the established codes when the only problem is the amount, path id, or Stellar address/token.
+      const code = amountOnly
+        ? 'invalid_amount'
+        : idOnly
+          ? 'invalid_id'
+          : addressOnly
+            ? 'invalid_address'
+            : 'validation_failed';
       next(new HttpError(400, code, message, { details }));
       return;
     }

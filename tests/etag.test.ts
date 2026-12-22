@@ -1,15 +1,16 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
+import type { ChainReader, ChainReaderResult, OnChainEscrow } from '../src/chain';
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   describe('ETag and optimistic concurrency', () => {
     it('serves ETag and Cache-Control: no-cache, supports If-None-Match 304, and bumps after mutation', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'G1', freelancer: 'G2', milestones: [{ amount: 500 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIYXFV', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI27NF', milestones: [{ amount: 500 }] });
       expect(created.status).toBe(201);
       const contractId = created.body.id;
       expect(created.body.version).toBe(1);
@@ -50,7 +51,7 @@ describe('TalentTrust API', () => {
     it('rejects stale If-Match on release with 412 and does not release', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GCLIENT', freelancer: 'GFREE', milestones: [{ amount: 750 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI4HUV', milestones: [{ amount: 750 }] });
       const contractId = created.body.id;
       await request(app).post(`/api/v1/contracts/${contractId}/deposit`).send({ amount: 750 });
 
@@ -83,7 +84,7 @@ describe('TalentTrust API', () => {
     it('always passes with If-Match: *', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GAX', freelancer: 'GBX', milestones: [{ amount: 300 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI6P4F', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJBYLG', milestones: [{ amount: 300 }] });
       const contractId = created.body.id;
 
       const dep = await request(app)
@@ -98,7 +99,7 @@ describe('TalentTrust API', () => {
     it('failed mutation does not bump version', async () => {
       const created = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA1', freelancer: 'GB1', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJDQDW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJFI2G', milestones: [{ amount: 100 }] });
       const contractId = created.body.id;
 
       // Fail deposit with negative amount
@@ -113,14 +114,14 @@ describe('TalentTrust API', () => {
 
     it('list ETag supports 304, changes when any listed contract changes, and changes when filter changes', async () => {
       const listStore = new EscrowStore();
-      const testApp = createApp(listStore);
+      const testApp = createApp({ store: listStore });
 
       const c1 = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'CL1', freelancer: 'FR1', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJHASW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJIZJG', milestones: [{ amount: 100 }] });
       const c2 = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'CL2', freelancer: 'FR2', milestones: [{ amount: 200 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJKRBW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJMJYG', milestones: [{ amount: 200 }] });
 
       // List all
       const list1 = await request(testApp).get('/api/v1/contracts');
@@ -136,7 +137,7 @@ describe('TalentTrust API', () => {
       expect(list304.text).toBe('');
 
       // Filter changes -> list ETag changes
-      const listFilter = await request(testApp).get('/api/v1/contracts?party=CL1');
+      const listFilter = await request(testApp).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJHASW');
       expect(listFilter.status).toBe(200);
       const etagFilter = listFilter.header.etag;
       expect(etagFilter).not.toBe(etagList1);
@@ -151,11 +152,11 @@ describe('TalentTrust API', () => {
       const originalEnv = process.env.REQUIRE_IF_MATCH;
       try {
         process.env.REQUIRE_IF_MATCH = 'true';
-        const requireApp = createApp(new EscrowStore());
+        const requireApp = createApp({ store: new EscrowStore() });
 
         const created = await request(requireApp)
           .post('/api/v1/contracts')
-          .send({ client: 'C_REQ', freelancer: 'F_REQ', milestones: [{ amount: 100 }] });
+          .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJOBQW', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJR2PH', milestones: [{ amount: 100 }] });
         const contractId = created.body.id;
 
         // Mutation without If-Match should fail with 428
@@ -187,6 +188,54 @@ describe('TalentTrust API', () => {
           process.env.REQUIRE_IF_MATCH = originalEnv;
         }
       }
+    });
+
+    it('GET /parity does not invalidate If-Match for a subsequent deposit', async () => {
+      const escrow: OnChainEscrow = {
+        client: 'GCLIENT_PARITY',
+        freelancer: 'GFREE_PARITY',
+        token: 'XLM',
+        totalAmount: '500',
+        fundedAmount: '0',
+        releasedAmount: '0',
+        status: 'Created',
+        milestones: [{ index: 0, amount: '500', released: false }],
+        reputationIssued: false,
+      };
+      const chainReader: ChainReader = {
+        async getContract(escrowId: string): Promise<ChainReaderResult | null> {
+          if (escrowId !== 'ESCROW-ETAG-1') return null;
+          return { contract: escrow, latestLedger: 12345 };
+        },
+      };
+      const parityApp = createApp(new EscrowStore(), chainReader);
+
+      const created = await request(parityApp)
+        .post('/api/v1/contracts')
+        .send({ client: 'GCLIENT_PARITY', freelancer: 'GFREE_PARITY', token: 'XLM', milestones: [{ amount: 500 }] })
+        .expect(201);
+      const contractId = created.body.id;
+
+      await request(parityApp)
+        .post(`/api/v1/contracts/${contractId}/link`)
+        .send({ escrowId: 'ESCROW-ETAG-1' })
+        .expect(200);
+
+      const before = await request(parityApp).get(`/api/v1/contracts/${contractId}`).expect(200);
+      const etagBefore = before.header.etag;
+
+      await request(parityApp).get(`/api/v1/contracts/${contractId}/parity`).expect(200);
+
+      // ETag is unchanged and deposit with the old If-Match succeeds
+      const after = await request(parityApp).get(`/api/v1/contracts/${contractId}`).expect(200);
+      expect(after.header.etag).toBe(etagBefore);
+
+      const dep = await request(parityApp)
+        .post(`/api/v1/contracts/${contractId}/deposit`)
+        .set('If-Match', etagBefore)
+        .send({ amount: 500 });
+      expect(dep.status).toBe(200);
+      expect(dep.body.version).toBe(before.body.version + 1);
     });
   });
 });

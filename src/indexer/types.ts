@@ -111,9 +111,15 @@ export function escrowIdOf(event: EscrowEvent): string | undefined {
   }
 }
 
+export interface EventStoreState {
+  cursor: string | null;
+  events: IndexedEvent[];
+}
+
 export interface EventStore {
   getCursor(): string | null;
   setCursor(cursor: string): void;
+  clearCursor(): void;
   append(events: IndexedEvent[]): IndexedEvent[];
   query(filter: {
     escrowId?: string;
@@ -121,6 +127,17 @@ export interface EventStore {
     limit?: number;
     cursor?: string;
   }): { data: IndexedEvent[]; nextCursor?: string };
+  exportState(): EventStoreState;
+  importState(state: EventStoreState): void;
+  /**
+   * Return up to `limit` events for an escrow that sort after a position in the
+   * caller's order. `compareToPosition` must be monotonic over the escrow bucket.
+   */
+  getEscrowHistoryAfter?(
+    escrowId: string,
+    limit: number,
+    compareToPosition: (event: IndexedEvent) => number,
+  ): IndexedEvent[];
 }
 
 export interface RunOnceOptions {
@@ -142,6 +159,9 @@ export interface IndexerState {
   lastError: string | null;
   eventsStored: number;
   lagLedgers: number;
+  latestLedger: number | null;
+  lastIndexedLedger: number | null;
+  gapDetected: boolean;
 }
 
 export interface GetEventsResponse {
