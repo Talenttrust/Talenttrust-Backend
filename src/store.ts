@@ -13,7 +13,7 @@
 import { parseAmount, checkedAdd, I128_MAX } from './amount';
 import { HttpError } from './amount-error';
 import { AuditStore, type AuditAction, type AuditContext, type AuditSnapshot, type AuditState } from './audit';
-import { config } from './config';
+import { config, envInt } from './config';
 import { StoreEventEmitter } from './events';
 import { allowedActions, assertAllowed, TRANSITIONS, type AllowedAction } from './stateMachine';
 
@@ -80,6 +80,34 @@ export interface Template {
 export interface InternalTemplate extends Omit<Template, 'milestones'> {
   milestones: Array<{ title: string; amount?: bigint; percentBps?: number }>;
 }
+
+export interface TemplateListResult {
+  data: Template[];
+  page: { limit: number; nextCursor: string | null; hasMore: boolean };
+}
+
+const DEFAULT_TEMPLATE_LIMIT = 20;
+const MAX_TEMPLATE_LIMIT = 100;
+
+const encodeTemplateCursor = (id: number): string =>
+  Buffer.from(JSON.stringify({ id }), 'utf8').toString('base64url');
+
+const decodeTemplateCursor = (cursor: string): number => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  const { id } = parsed as { id?: unknown };
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+    throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+  }
+  return id;
+};
 
 const toPublicTemplate = (t: InternalTemplate): Template => ({
   ...t,
@@ -1786,8 +1814,22 @@ export class EscrowStore {
     return milestones;
   }
 
-  listTemplates(filter: { owner?: string } = {}): Template[] {
-    return [...this.templates.values()].filter((t) => !filter.owner || t.owner === filter.owner).map(toPublicTemplate);
+  listTemplates(filter: { owner?: string; limit?: number; cursor?: string } = {}): TemplateListResult {
+    const limit = filter.limit ?? DEFAULT_TEMPLATE_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TEMPLATE_LIMIT) {
+      throw new HttpError(400, 'invalid_limit', `limit must be an integer between 1 and ${MAX_TEMPLATE_LIMIT}`);
+    }
+    const afterId = filter.cursor !== undefined ? decodeTemplateCursor(filter.cursor) : undefined;
+    const matching = [...this.templates.values()]
+      .filter((t) => (!filter.owner || t.owner === filter.owner) && (afterId === undefined || t.id > afterId))
+      .sort((a, b) => a.id - b.id);
+    const hasMore = matching.length > limit;
+    const slice = hasMore ? matching.slice(0, limit) : matching;
+    const nextCursor = hasMore && slice.length > 0 ? encodeTemplateCursor(slice[slice.length - 1].id) : null;
+    return {
+      data: slice.map(toPublicTemplate),
+      page: { limit, nextCursor, hasMore },
+    };
   }
 
   getTemplate(id: number): Template {
@@ -1804,6 +1846,14 @@ export class EscrowStore {
       throw new HttpError(400, 'invalid_description', 'description must be a string (max 500 characters)');
     }
     const milestones = this.parseTemplateMilestones(mode, input.milestones);
+    const maxTemplates = envInt('MAX_TEMPLATES_PER_OWNER', { default: 100 });
+    let ownerCount = 0;
+    for (const existing of this.templates.values()) {
+      if (existing.owner === owner) ownerCount += 1;
+    }
+    if (ownerCount >= maxTemplates) {
+      throw new HttpError(409, 'template_limit_reached', `Owner cannot have more than ${maxTemplates} templates`);
+    }
     const now = this.nowIso();
     const t: InternalTemplate = {
       id: this.nextTemplateId++,

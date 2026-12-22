@@ -1160,7 +1160,28 @@ export function createApp(
   v1.get(
     '/templates',
     validate({ query: TemplateOwnerQuery }),
-    wrap((req) => ({ data: store.listTemplates({ owner: req.query.owner as string }) })),
+    wrap((req) => {
+      const rawLimit = req.query.limit;
+      let limit = 20;
+      if (rawLimit !== undefined) {
+        if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
+          throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+        }
+        limit = Number(rawLimit);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+          throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+        }
+      }
+      const rawCursor = req.query.cursor;
+      let cursor: string | undefined;
+      if (rawCursor !== undefined) {
+        if (typeof rawCursor !== 'string' || rawCursor === '') {
+          throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+        }
+        cursor = rawCursor;
+      }
+      return store.listTemplates({ owner: req.query.owner as string, limit, cursor });
+    }),
   );
   v1.get('/templates/:id', validate({ params: TemplateIdParam }), wrap((req) => store.getTemplate(Number(req.params.id))));
   v1.put(

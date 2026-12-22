@@ -1264,6 +1264,7 @@
           "Templates"
         ],
         "summary": "List templates of an owner",
+        "description": "Returns a paginated list of templates (`data`) plus `page: { limit, nextCursor, hasMore }`. Pass `page.nextCursor` back as `cursor` for the next page.",
         "parameters": [
           {
             "name": "owner",
@@ -1272,6 +1273,24 @@
             "schema": {
               "type": "string",
               "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Page size (1–100, default 20)",
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Opaque cursor from a previous page.nextCursor",
+              "type": "string"
             }
           }
         ],
@@ -1282,11 +1301,35 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "data",
+                    "page"
+                  ],
                   "properties": {
                     "data": {
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Template"
+                      }
+                    },
+                    "page": {
+                      "type": "object",
+                      "required": [
+                        "limit",
+                        "nextCursor",
+                        "hasMore"
+                      ],
+                      "properties": {
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        }
                       }
                     }
                   }
@@ -1295,7 +1338,7 @@
             }
           },
           "400": {
-            "description": "owner is required",
+            "description": "Invalid owner, limit (invalid_limit) or cursor (invalid_cursor)",
             "content": {
               "application/json": {
                 "schema": {

@@ -476,13 +476,38 @@ const spec = {
         summary: 'Create a milestone template (fixed amounts or percent of a budget)',
         description: rules({ matchMode: TEMPLATE_RULES.matchMode, percentSum: TEMPLATE_RULES.percentSum }),
         requestBody: { required: true, content: json({ $ref: '#/components/schemas/TemplateInput' }) },
-        responses: { 201: { description: 'Created', content: json({ $ref: '#/components/schemas/Template' }) }, 400: errorResponse('Invalid template') },
+        responses: {
+          201: { description: 'Created', content: json({ $ref: '#/components/schemas/Template' }) },
+          400: errorResponse('Invalid template'),
+          409: errorResponse('Owner has reached MAX_TEMPLATES_PER_OWNER (template_limit_reached)'),
+        },
       },
       get: {
         tags: ['Templates'],
         summary: 'List templates of an owner',
+        description:
+          'Returns a paginated list of templates (`data`) plus `page: { limit, nextCursor, hasMore }`. ' +
+          'Pass `page.nextCursor` back as `cursor` for the next page.',
         parameters: zodParameters(TemplateOwnerQuery, 'query'),
-        responses: { ...ok('Templates', { type: 'object', properties: { data: { type: 'array', items: { $ref: '#/components/schemas/Template' } } } }), 400: errorResponse('owner is required') },
+        responses: {
+          ...ok('Templates', {
+            type: 'object',
+            required: ['data', 'page'],
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/Template' } },
+              page: {
+                type: 'object',
+                required: ['limit', 'nextCursor', 'hasMore'],
+                properties: {
+                  limit: { type: 'integer' },
+                  nextCursor: { type: 'string', nullable: true },
+                  hasMore: { type: 'boolean' },
+                },
+              },
+            },
+          }),
+          400: errorResponse('Invalid owner, limit (invalid_limit) or cursor (invalid_cursor)'),
+        },
       },
     },
     '/api/v1/templates/{id}': {
