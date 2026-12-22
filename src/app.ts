@@ -3,7 +3,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import { config, envInt, explorerUrl } from './config';
-import { EscrowStore, HttpError, publicContract, type EscrowContract } from './store';
+import { EscrowStore, HttpError, LIST_STATUSES, publicContract, type EscrowContract } from './store';
+import { EscrowStore, HttpError, publicContract } from './store';
+import { createStreams } from './sse';
 import { openapi, docsHtml, docsCsp } from './openapi';
 import { allowlist, corsOptionsFor, originGuard } from './cors';
 import { methodNotAllowed, optionsHandler } from './methods';
@@ -52,14 +54,16 @@ import {
 import { createLogger, type Logger, randomUUID } from './logger';
 import { ChainReader, SorobanRpcChainReader } from './chain';
 import { buildEscrowTransaction, TxBuildError, type RpcClient } from './stellar/escrowTxBuilder';
-import { createRegistry, type Registry, HTTP_DURATION_BUCKETS } from './metrics';
+import { createRegistry, createRateLimitStoreErrorsCounter, type Registry, HTTP_DURATION_BUCKETS } from './metrics';
 import { bearerToken, secureEqual } from './utils/secureCompare';
-import { StrKey, Keypair } from '@stellar/stellar-sdk';
+import { StrKey } from '@stellar/stellar-sdk';
 import { randomBytes } from 'crypto';
 import { buildChallenge, verifyChallenge, consumeNonce } from './auth/challenge';
+import { isSignatureScheme, verifyChallengeSignature } from './auth/signature';
 import { issueWalletToken } from './auth/jwt';
 import { createRequireAuth, WalletAuthRequest } from './auth/middleware';
-import { TokenRevocationList } from './auth/revocation';
+import { RefreshTokenStore, TokenRevocationList } from './auth/revocation';
+import { InMemoryAuthStateStore, type AuthStateStore } from './auth/revocation';
 import { ReceiptManager, hashContractState, verifyReceipt } from './receipts';
 import { createRateLimiterFromEnv, type RateLimitPolicy } from './rateLimit';
 
@@ -77,7 +81,6 @@ import {
   getContractEtag,
   getContractsListEtag,
   id,
-  isChainReadClient,
   isValidStellarAddress,
   jsonObjectBody,
   oneParam,
@@ -85,6 +88,7 @@ import {
   PreconditionFailedError,
   PreconditionRequiredError,
   createRequireAdminRead,
+  createRequireStatementAccess,
   requireCronSecret,
   resolveCursorSecret,
   rootApiInfo,
@@ -98,7 +102,7 @@ declare global {
     }
   }
 }
-import { idempotency, IdempotencyStore, MemoryIdempotencyStore } from './idempotency';
+import { idempotency, IdempotencyStore, MemoryIdempotencyStore, principalOf } from './idempotency';
 
 const startedAt = Date.now();
 
@@ -116,6 +120,8 @@ export type AppDeps = {
   authSecret?: string;
   /** Force wallet auth on (true) or off (false) for mutating routes. */
   authRequired?: boolean;
+  /** Pluggable store for auth challenge nonces and revoked token jtis (defaults to in-memory). */
+  authStateStore?: AuthStateStore;
   /** Injectable clock (epoch ms or Date) for auth and the dispute queue (tests). */
   now?: () => number | Date;
   /** Signs contract-state receipts; defaults to RECEIPT_SIGNING_SECRET or an ephemeral key. */
@@ -138,6 +144,18 @@ export type AppDeps = {
   health?: HealthService | { rpc?: HealthRpcClient; timeoutMs?: number; cacheMs?: number };
   /** Injectable rate limiter (tests inject one with tight limits or disabled). */
   rateLimiter?: ReturnType<typeof createRateLimiterFromEnv>;
+  /** Injectable webhook manager (shared with snapshot persistence when configured). */
+  webhooks?: WebhookManager;
+  /** Indexed on-chain event store for /api/v1/chain/events. */
+  eventStore?: InMemoryEventStore;
+  /** Event indexer for /api/v1/chain/indexer. */
+  eventIndexer?: EventIndexer;
+  /** Allowed CORS origins; defaults to the CORS_ORIGINS env allowlist. */
+  corsOrigins?: string[];
+  /** Store for Idempotency-Key replay protection; defaults to an in-memory store. */
+  idempotencyStore?: IdempotencyStore;
+  /** Require Idempotency-Key on mutating requests; defaults to IDEMPOTENCY_REQUIRED env var. */
+  idempotencyRequired?: boolean;
 };
 
 /**
@@ -160,64 +178,18 @@ function createDefaultStore(seedDemoData: boolean): EscrowStore {
   return seedDemoData ? store.seed() : store;
 }
 
-function resolveStoreAndLogger(
-  storeOrOpts: EscrowStore | AppDeps | undefined,
-  seedDemoData: boolean,
-): { store: EscrowStore; logger: Logger; chainReader: ChainReader; txRpcServer?: RpcClient } {
-  if (
-    storeOrOpts &&
-    typeof storeOrOpts === 'object' &&
-    'list' in storeOrOpts &&
-    typeof (storeOrOpts as EscrowStore).list === 'function'
-  ) {
-    return { store: storeOrOpts as EscrowStore, logger: createLogger(), chainReader: new SorobanRpcChainReader() };
-  }
-  const opts = (storeOrOpts as AppDeps | undefined) ?? {};
-  return {
-    store: opts.store ?? createDefaultStore(seedDemoData),
-    logger: opts.logger ?? createLogger(),
-    chainReader: opts.chainReader ?? new SorobanRpcChainReader(),
-    txRpcServer: opts.txRpcServer,
-  };
-}
-
-export interface AppOptions {
-  idempotencyStore?: IdempotencyStore;
-  idempotencyRequired?: boolean;
-  receiptManager?: ReceiptManager;
-  registry?: Registry;
-}
-
-export function createApp(
-  storeOrOpts?: EscrowStore | AppDeps,
-  /** A chain reader, receipt manager, tx relay or chain read client to inject, or the CORS origin allowlist. */
-  fallbackChainReaderOrReceiptManager?: ChainReader | ReceiptManager | TxRelay | ChainReadClient | InMemoryEventStore | string[],
-  /** App options, or the event indexer to use (with an InMemoryEventStore as the second argument). */
-  optionsOrIndexer: AppOptions | EventIndexer = {},
-) {
+export function createApp(deps: AppDeps = {}) {
   const seedDemoData = process.env.SEED_DEMO_DATA !== 'false';
-  const options: AppOptions = optionsOrIndexer instanceof EventIndexer ? {} : optionsOrIndexer;
-  const resolved = resolveStoreAndLogger(storeOrOpts, seedDemoData);
-  const store = resolved.store;
-  const logger = resolved.logger;
-  const corsOrigins = Array.isArray(fallbackChainReaderOrReceiptManager) ? fallbackChainReaderOrReceiptManager : allowlist();
-  const eventStore =
-    fallbackChainReaderOrReceiptManager instanceof InMemoryEventStore ? fallbackChainReaderOrReceiptManager : new InMemoryEventStore();
-  const eventIndexer = optionsOrIndexer instanceof EventIndexer ? optionsOrIndexer : new EventIndexer(eventStore, undefined, store.events);
+  const store = deps.store ?? createDefaultStore(seedDemoData);
+  const logger = deps.logger ?? createLogger();
+  const corsOrigins = deps.corsOrigins ?? allowlist();
+  const eventStore = deps.eventStore ?? new InMemoryEventStore();
+  const eventIndexer = deps.eventIndexer ?? new EventIndexer(eventStore, undefined, store.events);
   if ('setEmitter' in eventIndexer && typeof (eventIndexer as any).setEmitter === 'function') {
     (eventIndexer as any).setEmitter(store.events);
   }
-  const second =
-    Array.isArray(fallbackChainReaderOrReceiptManager) || fallbackChainReaderOrReceiptManager instanceof InMemoryEventStore
-      ? undefined
-      : fallbackChainReaderOrReceiptManager;
-  const chainReader =
-    second instanceof ReceiptManager || second instanceof TxRelay || isChainReadClient(second)
-      ? resolved.chainReader
-      : ((second as ChainReader | undefined) ?? resolved.chainReader);
-  const txRpcServer = resolved.txRpcServer;
-  const isDeps = !(storeOrOpts && typeof (storeOrOpts as EscrowStore).list === 'function');
-  const deps: AppDeps = isDeps ? ((storeOrOpts as AppDeps | undefined) ?? {}) : {};
+  const chainReader = deps.chainReader ?? new SorobanRpcChainReader();
+  const txRpcServer = deps.txRpcServer;
   const auth = resolveAuth(deps);
   const pauseGuard = deps.pauseGuard ?? new PauseGuard();
   const health =
@@ -234,7 +206,7 @@ export function createApp(
           cacheMs: deps.health?.cacheMs,
         });
   let chainStatusReader = deps.chainStatusReader;
-  const txRelay = second instanceof TxRelay ? second : (deps.txRelay ?? new TxRelay());
+  const txRelay = deps.txRelay ?? new TxRelay();
   // Fail fast on a malformed API_KEYS value.
   const apiKeys: ParsedApiKeys = deps.apiKeys ?? parseApiKeysConfig(process.env.API_KEYS);
   const apiKeyAuthOptions = { now: deps.apiKeyClock };
@@ -255,35 +227,37 @@ export function createApp(
   };
   /** Dispute queue: ADMIN_READ_TOKEN bearer or a scoped API key with `admin:read`. */
   const requireAdminRead = createRequireAdminRead(apiKeys, apiKeyAuthOptions);
-  const webhooks = new WebhookManager(store.events);
-  let chainReadClient: ChainReadClient | undefined = isChainReadClient(second) ? second : deps.chainReadClient;
+  const webhooks = new WebhookManager(store.events, { disableAfterFailures: config.webhookDisableAfterFailures });
+  const webhooks = deps.webhooks ?? new WebhookManager(store.events);
+  let chainReadClient: ChainReadClient | undefined = deps.chainReadClient;
   const chainClient = () => (chainReadClient ??= new SorobanChainReadClient());
   const chainReadTtl = envInt('CHAIN_READ_TTL_MS', { default: config.chainReadTtlMs, allowZero: true });
   const chainCache = new ChainReadCache(chainReadTtl);
+  const idempotencyTtlMs = envInt('IDEMPOTENCY_TTL_MS', { default: config.idempotencyTtlMs });
+  const idempotencyMaxEntries = envInt('IDEMPOTENCY_MAX_ENTRIES', { default: config.idempotencyMaxEntries });
   const chainStatus = () => (chainStatusReader ??= createStellarChainReader());
   /** 503 for mutations whose Soroban counterparts call require_not_paused. */
   const requireNotPaused = createRequireNotPaused(pauseGuard);
   // Created lazily so apps that never sign receipts don't generate a key (or warn).
-  let receiptManagerInstance: ReceiptManager | undefined =
-    second instanceof ReceiptManager ? second : (options.receiptManager ?? deps.receiptManager);
+  let receiptManagerInstance: ReceiptManager | undefined = deps.receiptManager;
   const receiptManager = () =>
     (receiptManagerInstance ??= new ReceiptManager(
       process.env.RECEIPT_SIGNING_SECRET,
       process.env.RECEIPT_SIGNING_SECRETS_PREVIOUS,
     ));
-  // Per-process jti revocation list fed by POST /api/v1/auth/logout.
-  const revokedTokens = new TokenRevocationList({ now: auth.now });
-  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, revokedTokens);
+  const refreshTokens = new RefreshTokenStore({ now: auth.now });
+  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, revokedTokens, refreshTokens);
+  // Shared or per-process store for challenge nonces and revoked token jtis.
+  const authStateStore: AuthStateStore = deps.authStateStore ?? new InMemoryAuthStateStore({ now: auth.now });
+  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, authStateStore);
   // Logout always needs a valid token, even in legacy (auth optional) mode.
-  const requireToken = createRequireAuth(auth.secret, auth.now, true, revokedTokens);
+  const requireToken = createRequireAuth(auth.secret, auth.now, true, revokedTokens, refreshTokens);
+  const requireToken = createRequireAuth(auth.secret, auth.now, true, authStateStore);
 
   const app = express();
-  const sseStreams = new Set<() => void>();
-  const configuredSseLimit = Number(process.env.SSE_MAX_CONNECTIONS ?? 100);
-  const sseMaxConnections = Number.isInteger(configuredSseLimit) && configuredSseLimit > 0 ? configuredSseLimit : 100;
-  app.locals.closeSseStreams = () => {
-    for (const closeStream of [...sseStreams]) closeStream();
-  };
+  app.locals.webhooks = webhooks;
+  const streams = createStreams(store.events);
+  app.locals.closeSseStreams = streams.closeAll;
   // Strong, version-based ETags are set explicitly on contract routes.
   app.set('etag', false);
   app.disable('x-powered-by');
@@ -303,7 +277,7 @@ export function createApp(
   });
 
   // HTTP RED metrics: request counter and latency histogram, labelled by route pattern.
-  const registry = options.registry ?? deps.registry ?? createRegistry();
+  const registry = deps.registry ?? createRegistry();
   const httpRequestsTotal = registry.counter('http_requests_total', 'Total number of HTTP requests', [
     'method',
     'route',
@@ -332,19 +306,110 @@ export function createApp(
   ]);
   store.setMutationRecorder((action, result) => escrowMutationsTotal.inc({ action, result }));
 
+  // Event-driven parity checks: when the indexer emits `chain.event` for a linked
+  // escrow, debounce per contract and run checks asynchronously with bounded concurrency
+  // after `runOnce` returns so cron response time is unaffected.
+  const escrowEventParityChecksTotal = registry.counter(
+    'escrow_event_parity_checks_total',
+    'Total number of event-driven parity checks triggered by indexed chain events',
+    ['result'],
+  );
+  const eventParityDebounceMs = envInt('PARITY_EVENT_DEBOUNCE_MS', { default: 10, allowZero: true });
+  const eventParityConcurrency = envInt('PARITY_EVENT_CONCURRENCY', { default: 5 });
+  const eventParityTimers = new Map<number, NodeJS.Timeout>();
+  const eventParityQueue: number[] = [];
+  const eventParityQueued = new Set<number>();
+  let activeEventParityChecks = 0;
+
+  const drainEventParityQueue = () => {
+    while (activeEventParityChecks < eventParityConcurrency && eventParityQueue.length > 0) {
+      const contractId = eventParityQueue.shift()!;
+      eventParityQueued.delete(contractId);
+      activeEventParityChecks++;
+      void store
+        .checkParityAndEmitDrift(contractId, chainReader)
+        .then((parity) => {
+          escrowEventParityChecksTotal.inc({ result: parity.status });
+        })
+        .catch((err) => {
+          escrowEventParityChecksTotal.inc({ result: 'error' });
+          logger.warn('event_parity_check_failed', {
+            contractId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          activeEventParityChecks--;
+          drainEventParityQueue();
+        });
+    }
+  };
+
+  store.events.on((event) => {
+    if (event.eventType !== 'chain.event') return;
+    const escrowId = event.data.escrowId;
+    if (typeof escrowId !== 'string' || !escrowId) return;
+    const contract = store.findByEscrowId(escrowId);
+    if (!contract) return;
+    const existing = eventParityTimers.get(contract.id);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      eventParityTimers.delete(contract.id);
+      if (!eventParityQueued.has(contract.id)) {
+        eventParityQueued.add(contract.id);
+        eventParityQueue.push(contract.id);
+        drainEventParityQueue();
+      }
+    }, eventParityDebounceMs);
+    timer.unref?.();
+    eventParityTimers.set(contract.id, timer);
+  });
+
   // --- Rate limiting ---
   const rateLimiter = deps.rateLimiter ?? createRateLimiterFromEnv();
   const rateLimitedTotal = registry.counter('rate_limited_total', 'Total number of rate-limited requests', ['policy']);
+  const principalOpts = {
+    authSecret: auth.secret,
+    now: auth.now,
+    apiKeys,
+    apiKeyClock: deps.apiKeyClock,
+  };
+  const rateLimitKey = (req: Request): string => principalOf(req, principalOpts) ?? req.ip ?? 'unknown';
+  const rateLimitStoreErrorsTotal = createRateLimitStoreErrorsCounter(registry);
+  let rateLimitStoreFailureLogged = false;
 
   /**
-   * Express middleware factory: checks the named policy for the client IP
-   * (and falls through transparently when allowed).
+   * Await the configured store. Store failures fail open (return null) so an
+   * outage in a shared counter backend cannot take down the API; the first
+   * failure is logged and every failure is counted per policy.
+   */
+  const checkRateLimit = async (policy: RateLimitPolicy, key: string) => {
+    try {
+      return await rateLimiter.check(policy, key);
+    } catch (err) {
+      rateLimitStoreErrorsTotal.inc({ policy });
+      if (!rateLimitStoreFailureLogged) {
+        rateLimitStoreFailureLogged = true;
+        logger.warn('rate limit store unavailable; failing open', {
+          policy,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return null;
+    }
+  };
+
+  /**
+   * Express middleware factory: checks the named policy for the caller
+   * (authenticated principal when present, otherwise client IP)
+   * and falls through transparently when allowed.
    * On breach: sets RFC-compliant headers and throws 429 rate_limited.
    */
-  const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => void) =>
-    (req: Request, res: Response, next: NextFunction) => {
-      const key = req.ip ?? 'unknown';
-      const result = rateLimiter.check(policy, key);
+  const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => Promise<void>) =>
+    async (req: Request, res: Response, next: NextFunction) => {
+      const key = rateLimitKey(req);
+      const result = await checkRateLimit(policy, key);
+      if (!result) return next();
       // Always attach standard headers on non-exempt responses
       if (Number.isFinite(result.limit)) {
         res.setHeader('RateLimit-Limit', String(result.limit));
@@ -360,9 +425,10 @@ export function createApp(
     };
 
   /** Chain read rate limit: 429 chain_rate_limited (keeps existing error code/message). */
-  const allowChainRead = (req: Request, res: Response) => {
-    const key = req.ip ?? 'unknown';
-    const result = rateLimiter.check('chain', key);
+  const allowChainRead = async (req: Request, res: Response) => {
+    const key = rateLimitKey(req);
+    const result = await checkRateLimit('chain', key);
+    if (!result) return;
     if (Number.isFinite(result.limit)) {
       res.setHeader('RateLimit-Limit', String(result.limit));
       res.setHeader('RateLimit-Remaining', String(result.remaining));
@@ -548,11 +614,10 @@ export function createApp(
   };
   v1.use(['/auth', '/disputes', '/webhook-subscriptions'], noStore);
   v1.use(
-    idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(), {
-      required: options.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
-      authSecret: auth.secret,
-      now: auth.now,
-      apiKeys,
+    idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(idempotencyTtlMs, idempotencyMaxEntries), {
+    idempotency(deps.idempotencyStore ?? new MemoryIdempotencyStore(), {
+      required: deps.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
+      ...principalOpts,
     }),
   );
 
@@ -573,12 +638,12 @@ export function createApp(
     }),
   );
 
-  // POST /api/v1/auth/token  { address, challenge, signature }
+  // POST /api/v1/auth/token  { address, challenge, signature, signatureScheme? }
   v1.post(
     '/auth/token',
     rateLimit('auth'),
-    wrap((req) => {
-      const { address, challenge, signature } = req.body ?? {};
+    wrap(async (req) => {
+      const { address, challenge, signature, signatureScheme } = req.body ?? {};
       if (!isValidStellarAddress(address)) {
         throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar GÃ¢â‚¬Â¦ public key');
       }
@@ -588,35 +653,80 @@ export function createApp(
       if (typeof signature !== 'string' || !signature) {
         throw new HttpError(400, 'invalid_signature', 'signature is required');
       }
+      if (signatureScheme !== undefined && !isSignatureScheme(signatureScheme)) {
+        throw new HttpError(400, 'invalid_signature_scheme', 'signatureScheme must be "raw" or "sep53"');
+      }
 
-      // Verify the challenge HMAC, expiry, address match, and replay.
-      const result = verifyChallenge(challenge, address, auth.secret, auth.now);
+      // Verify the challenge HMAC, expiry, and address match before checking signature.
+      const result = await verifyChallenge(challenge, address, auth.secret, auth.now, {
+        store: authStateStore,
+        consume: false,
+      });
       if (!result.ok) throw new HttpError(401, result.error, 'Challenge verification failed');
 
-      // Verify the ed25519 signature over the exact challenge string.
-      let sigValid = false;
-      try {
-        sigValid = Keypair.fromPublicKey(address).verify(Buffer.from(challenge, 'utf-8'), Buffer.from(signature, 'base64'));
-      } catch {
-        sigValid = false;
-      }
-      if (!sigValid) throw new HttpError(401, 'invalid_signature', 'Signature verification failed');
+      // Verify either the raw-bytes signature or the SEP-53 signed-message signature.
+      const verified = verifyChallengeSignature(address, challenge, signature, signatureScheme);
+      if (!verified.ok) throw new HttpError(401, 'invalid_signature', 'Signature verification failed');
 
-      // Mark the nonce as consumed so the challenge can't be replayed in this process.
-      consumeNonce(result.payload.nonce);
-      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now);
-      return { token, tokenType: 'Bearer', expiresAt };
+      // Atomically consume the nonce so concurrent or replayed requests produce at most one token.
+      const remainingTtlMs = Math.max(1, (result.payload.exp + 1) * 1000 - auth.now());
+      const acquired = await consumeNonce(result.payload.nonce, remainingTtlMs, authStateStore);
+      if (!acquired) throw new HttpError(401, 'challenge_replayed', 'Challenge verification failed');
+
+      const refresh = refreshTokens.createFamily(address, config.walletRefreshTtlSeconds);
+      if (!refresh) throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now, {
+        familyId: refresh.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return {
+        token,
+        tokenType: 'Bearer',
+        expiresAt,
+        refreshToken: refresh.refreshToken,
+        refreshExpiresAt: refresh.expiresAt,
+      };
     }),
   );
 
-  // POST /api/v1/auth/logout  (Authorization: Bearer <token>) — revokes this token only.
+  // POST /api/v1/auth/refresh { refreshToken } — single-use, hash-backed rotation.
+  v1.post(
+    '/auth/refresh',
+    rateLimit('auth'),
+    wrap((req) => {
+      const refreshToken = req.body?.refreshToken;
+      if (typeof refreshToken !== 'string' || !refreshToken) {
+        throw new HttpError(400, 'invalid_refresh_token', 'refreshToken is required');
+      }
+      const rotated = refreshTokens.rotate(refreshToken, config.walletRefreshTtlSeconds);
+      if (!rotated.ok) {
+        if (rotated.reason === 'capacity') {
+          throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+        }
+        throw new HttpError(
+          401,
+          rotated.reason === 'reused' ? 'refresh_token_reused' : 'invalid_refresh_token',
+          rotated.reason === 'reused' ? 'Refresh token reuse detected; the session has been revoked' : 'Refresh token is invalid or expired',
+        );
+      }
+      const { token, expiresAt } = issueWalletToken(rotated.address, auth.secret, auth.now, {
+        familyId: rotated.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return { token, tokenType: 'Bearer', expiresAt, refreshToken: rotated.refreshToken, refreshExpiresAt: rotated.expiresAt };
+      return { token, tokenType: 'Bearer', expiresAt, signatureScheme: verified.scheme };
+    }),
+  );
+
+  // POST /api/v1/auth/logout (Authorization: Bearer <token>) revokes this access token and its refresh family.
   v1.post(
     '/auth/logout',
     requireToken,
-    wrap((req, res) => {
-      const { jti, exp } = (req as WalletAuthRequest).auth!;
+    wrap(async (req, res) => {
+      const { jti, exp, familyId } = (req as WalletAuthRequest).auth!;
       // verifyWalletToken accepts a token for the whole `exp` second, so keep the entry until it ends.
-      revokedTokens.revoke(jti, (exp + 1) * 1000);
+      if (familyId) refreshTokens.revokeFamily(familyId);
+      await authStateStore.revoke(jti, (exp + 1) * 1000);
       res.status(204).end();
     }),
   );
@@ -650,7 +760,7 @@ export function createApp(
   v1.get(
     '/chain/contracts/:chainId',
     wrap(async (req, res) => {
-      allowChainRead(req, res);
+      await allowChainRead(req, res);
       const chainId = chainIdParam(req.params.chainId);
       const result = await chainCache.get(`contract:${chainId}`, () => chainClient().getContract(chainId));
       return { ...result.value, source: 'chain', latestLedger: result.latestLedger };
@@ -659,7 +769,7 @@ export function createApp(
   v1.get(
     '/chain/reputation/:address',
     wrap(async (req, res) => {
-      allowChainRead(req, res);
+      await allowChainRead(req, res);
       const address = req.params.address;
       if (!isValidStellarAddress(address)) {
         throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar account');
@@ -712,9 +822,12 @@ export function createApp(
   // --- Per-address activity statements ---
   const parseStatementParams = (req: Request) => {
     const address = req.params.address;
+    if (!isValidStellarAddress(address)) {
+      throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar public key (G...)');
+    }
     const MAX_RANGE_MS = 3 * 365.25 * 24 * 60 * 60 * 1000; // ~3 years
     const DEFAULT_RANGE_MS = 365 * 24 * 60 * 60 * 1000; // 365 days
-    const toDate = req.query.to ? new Date(String(req.query.to)) : new Date(Date.now());
+    const toDate = req.query.to ? new Date(String(req.query.to)) : new Date(store.currentTime());
     const fromDate = req.query.from ? new Date(String(req.query.from)) : new Date(toDate.getTime() - DEFAULT_RANGE_MS);
     if (isNaN(fromDate.getTime()) || isNaN(toDate.getTime())) {
       throw new HttpError(400, 'invalid_range', 'from and to must be valid ISO dates');
@@ -729,7 +842,13 @@ export function createApp(
     }
     return { address, from: fromDate, to: toDate, role: roleRaw as 'client' | 'freelancer' | 'all', bom: req.query.bom === 'true' };
   };
-  v1.get('/parties/:address/statement.csv', (req, res, next) => {
+  const requireStatementAccess = createRequireStatementAccess({
+    authRequired: auth.required,
+    apiKeys,
+    requireAuth,
+    requireAdminRead,
+  });
+  v1.get('/parties/:address/statement.csv', requireStatementAccess, (req, res, next) => {
     try {
       const { address, from, to, role, bom } = parseStatementParams(req);
       const rows = store.getStatement(address, from, to, role);
@@ -768,6 +887,7 @@ export function createApp(
   });
   v1.get(
     '/parties/:address/statement.json',
+    requireStatementAccess,
     wrap((req) => {
       const { address, from, to, role } = parseStatementParams(req);
       return { address, from: from.toISOString(), to: to.toISOString(), role, data: store.getStatement(address, from, to, role) };
@@ -783,53 +903,19 @@ export function createApp(
     } catch (err) {
       return next(err);
     }
-    if (app.get('draining')) {
-      res.setHeader('Connection', 'close');
-      return res.status(503).json({ status: 'draining' });
+    return streams.open(req, res, (contract) => Number(contract.id) === contractId, (req as WalletAuthRequest).auth?.address);
+  });
+  v1.get('/parties/:address/stream', requireAuth, (req, res) => {
+    const address = req.params.address;
+    const wallet = (req as WalletAuthRequest).auth;
+    if (wallet && wallet.address !== address) {
+      return res.status(403).json({ error: 'forbidden', message: 'Wallet does not match the requested party' });
     }
-    if (sseStreams.size >= sseMaxConnections) {
-      return res.status(503).json({ error: 'sse_connection_limit', message: 'SSE connection limit reached' });
-    }
-
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-
-    const writeEvent = (event: import('./events').EscrowEvent) => {
-      const eventContract = event.data.contract as EscrowContract | undefined;
-      if (!eventContract || Number(eventContract.id) !== contractId || res.writableEnded) return;
-      const payload: Record<string, unknown> = { ...event.data, contract: publicContract(eventContract) };
-      if (payload.dispute && typeof payload.dispute === 'object') {
-        // eslint-disable-next-line @typescript-eslint/no-unused-vars
-        const { reason: _reason, ...publicDispute } = payload.dispute as Record<string, unknown>;
-        payload.dispute = publicDispute;
-      }
-      res.write(`event: ${event.eventType}\nid: ${event.eventId}\ndata: ${JSON.stringify(payload)}\n\n`);
-    };
-    const lastEventId = req.header('Last-Event-ID');
-    if (lastEventId) {
-      for (const event of store.events.replayAfter(lastEventId)) writeEvent(event);
-    }
-    const unsubscribe = store.events.on(writeEvent);
-    let heartbeat: NodeJS.Timeout;
-    const closeStream = () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-      sseStreams.delete(closeStream);
-      if (!res.writableEnded) res.end();
-    };
-    heartbeat = setInterval(() => {
-      if (app.get('draining')) closeStream();
-      else if (!res.writableEnded) res.write(': heartbeat\n\n');
-    }, 15_000);
-    sseStreams.add(closeStream);
-    res.on('close', closeStream);
+    return streams.open(req, res, (contract) =>
+      contract.client === address || contract.freelancer === address, address);
   });
   const cursorSecret = resolveCursorSecret({ authSecret: deps.authSecret, logger });
-  const contractRouteDeps = { store, eventStore, chainReader, requireAuth, requireNotPaused, requireResolveKey, maybeAttachReceipt, receiptManager, getOrigin, cursorSecret, wrapFn: wrap, jsonBody: jsonObjectBody, validateFn: validate } as const;
+  const contractRouteDeps = { store, eventStore, chainReader, allowChainRead, requireAuth, requireNotPaused, requireResolveKey, maybeAttachReceipt, receiptManager, getOrigin, cursorSecret, wrapFn: wrap, jsonBody: jsonObjectBody, validateFn: validate } as const;
   v1.use(createContractsRouter({ segment: 'actions', ...contractRouteDeps }));
   v1.get('/stats', wrap(() => store.stats()));
   v1.use(createContractsRouter({ segment: 'main1', ...contractRouteDeps }));
@@ -932,7 +1018,7 @@ export function createApp(
       }
     }),
   );
-  v1.get('/tx', wrap((req) => ({ data: txRelay.listRecent(req.query.limit) })));
+  v1.get('/tx', wrap((req) => ({ data: txRelay.listRecent(req.query.limit, req.query.status) })));
   v1.get(
     '/tx/:hash',
     wrap(async (req, res) => {
@@ -1088,7 +1174,28 @@ export function createApp(
   v1.get(
     '/templates',
     validate({ query: TemplateOwnerQuery }),
-    wrap((req) => ({ data: store.listTemplates({ owner: req.query.owner as string }) })),
+    wrap((req) => {
+      const rawLimit = req.query.limit;
+      let limit = 20;
+      if (rawLimit !== undefined) {
+        if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
+          throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+        }
+        limit = Number(rawLimit);
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+          throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+        }
+      }
+      const rawCursor = req.query.cursor;
+      let cursor: string | undefined;
+      if (rawCursor !== undefined) {
+        if (typeof rawCursor !== 'string' || rawCursor === '') {
+          throw new HttpError(400, 'invalid_cursor', 'cursor is malformed');
+        }
+        cursor = rawCursor;
+      }
+      return store.listTemplates({ owner: req.query.owner as string, limit, cursor });
+    }),
   );
   v1.get('/templates/:id', validate({ params: TemplateIdParam }), wrap((req) => store.getTemplate(Number(req.params.id))));
   v1.put(
@@ -1109,7 +1216,17 @@ export function createApp(
 
   // --- Audit log ---
   v1.use(createContractsRouter({ segment: 'history', ...contractRouteDeps }));
-  v1.get('/audit/verify', wrap(() => store.audit.verify()));
+  const auditFullRateLimit = rateLimit('auth');
+  v1.get(
+    '/audit/verify',
+    (req, res, next) => {
+      if (req.query.full === 'true') {
+        return auditFullRateLimit(req, res, next);
+      }
+      next();
+    },
+    wrap((req) => store.audit.verify({ full: req.query.full === 'true' })),
+  );
 
   // --- Admin dispute queue (ADMIN_READ_TOKEN or admin:read API key) ---
   const disputeNow = () => new Date(store.currentTime());
@@ -1150,9 +1267,9 @@ export function createApp(
 
   const reconcileParity = wrap(async (req) => {
     requireCronSecret(req);
-    const budgetRaw = Number(process.env.PARITY_RECONCILE_TIME_BUDGET_MS);
-    const timeBudgetMs = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : 25_000;
-    const result = await store.reconcileParity(chainReader, { concurrency: 5, timeBudgetMs });
+    const timeBudgetMs = envInt('PARITY_RECONCILE_TIME_BUDGET_MS', { default: 25_000 });
+    const concurrency = envInt('PARITY_RECONCILE_CONCURRENCY', { default: 5 });
+    const result = await store.reconcileParity(chainReader, { concurrency, timeBudgetMs });
     escrowParityDriftContracts.set({}, result.drifted);
     escrowParityLastRunTimestampSeconds.set({}, Math.floor(Date.now() / 1000));
     return result;
@@ -1191,7 +1308,24 @@ export function createApp(
 
   const deliverWebhooks = wrap(async (req) => {
     requireCronSecret(req);
-    const result = await webhooks.processDue();
+    let limit: number | undefined;
+    if (req.query.limit !== undefined) {
+      if (typeof req.query.limit !== 'string' || !/^[1-9]\d*$/.test(req.query.limit)) {
+        throw new HttpError(400, 'invalid_limit', 'limit must be a positive integer');
+      }
+      limit = Number(req.query.limit);
+    }
+    let timeBudgetMs: number | undefined;
+    if (req.query.timeBudgetMs !== undefined) {
+      if (typeof req.query.timeBudgetMs !== 'string' || !/^[1-9]\d*$/.test(req.query.timeBudgetMs)) {
+        throw new HttpError(400, 'invalid_time_budget', 'timeBudgetMs must be a positive integer');
+      }
+      timeBudgetMs = Number(req.query.timeBudgetMs);
+    }
+    const result = await webhooks.processDue({
+      ...(limit !== undefined ? { limit } : {}),
+      ...(timeBudgetMs !== undefined ? { timeBudgetMs } : {}),
+    });
     return { ...result, checkedAt: store.currentTime() };
   });
   app.get('/api/cron/deliver-webhooks', deliverWebhooks);
@@ -1230,7 +1364,8 @@ export function createApp(
       return next(new HttpError(401, 'unauthorized', 'Invalid metrics token'));
     }
     const stats = store.stats();
-    for (const [status, count] of Object.entries(stats.byStatus)) escrowContracts.set({ status }, count);
+    escrowContracts.reset();
+    for (const status of LIST_STATUSES) escrowContracts.set({ status }, stats.byStatus[status] ?? 0);
     const indexerState = eventIndexer.getState();
     indexerEventsStored.set({}, indexerState.eventsStored);
     indexerLagLedgers.set({}, indexerState.lagLedgers);
@@ -1239,14 +1374,11 @@ export function createApp(
     }
     processStartTime.set({}, Math.floor(startedAt / 1000));
     processResidentMemory.set({}, process.memoryUsage().rss);
-    if (Object.keys(stats.byToken).length === 0) {
-      escrowValueEscrowed.set({ token: 'none' }, 0);
-      escrowValueReleased.set({ token: 'none' }, 0);
-    } else {
-      for (const [t, tokenStats] of Object.entries(stats.byToken)) {
-        escrowValueEscrowed.set({ token: t }, Number(BigInt(tokenStats.totalEscrowedUnits)));
-        escrowValueReleased.set({ token: t }, Number(BigInt(tokenStats.totalReleasedUnits)));
-      }
+    escrowValueEscrowed.reset();
+    escrowValueReleased.reset();
+    for (const [t, tokenStats] of Object.entries(stats.byToken)) {
+      escrowValueEscrowed.set({ token: t }, Number(BigInt(tokenStats.totalEscrowedUnits)));
+      escrowValueReleased.set({ token: t }, Number(BigInt(tokenStats.totalReleasedUnits)));
     }
     processUptime.set({}, process.uptime());
     nodejsHeapUsed.set({}, process.memoryUsage().heapUsed);
