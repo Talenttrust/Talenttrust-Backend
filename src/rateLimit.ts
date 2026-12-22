@@ -2,6 +2,11 @@
  * Configurable fixed-window rate limiter for named policies.
  *
  * Each policy has its own request budget per window (default 60 s).
+ * The client map is bounded to `maxClients` entries; when it fills, expired
+ * buckets are reclaimed first (swept in chunks), and if still full, either
+ * the lowest-count non-throttled bucket is evicted or new keys are denied
+ * (configurable via `onFull`). Throttled buckets are never evicted before
+ * their window expires.
  * Counters live in a pluggable async `RateLimitStore`. The default
  * `MemoryRateLimitStore` is per-process and bounded to `maxClients` entries
  * per policy; when a policy map fills, the oldest key (insertion order) is
@@ -156,6 +161,8 @@ export class RedisRateLimitStore implements RateLimitStore {
   }
 }
 
+export type RateLimitFullStrategy = 'evict-lowest' | 'deny';
+
 export interface RateLimitConfig {
   /** Requests per window for each policy (0 or negative = unlimited). */
   limits: Record<RateLimitPolicy, number>;
@@ -163,6 +170,13 @@ export interface RateLimitConfig {
   windowMs?: number;
   /** Maximum number of distinct client keys to track per policy (default 4096). */
   maxClients?: number;
+  /**
+   * Strategy when the client map is full and no expired buckets can be reclaimed:
+   * - `'evict-lowest'` (default): evict the active bucket with the lowest count
+   *   strictly below the limit; if all tracked buckets are throttled, deny the new key.
+   * - `'deny'`: deny the new key without evicting any active bucket.
+   */
+  onFull?: RateLimitFullStrategy;
   /** Monotonic clock in milliseconds (default Date.now). */
   now?: () => number;
   /** When false all checks pass regardless of counts (master on/off switch). */
@@ -183,6 +197,8 @@ export interface RateLimitResult {
   retryAfter: number;
 }
 
+const EVICT_SWEEP_CHUNK = 64;
+
 export class RateLimiter {
   private readonly enabled: boolean;
   private readonly windowMs: number;
@@ -190,6 +206,7 @@ export class RateLimiter {
   private readonly limits: Record<RateLimitPolicy, number>;
   private readonly store: RateLimitStore;
 
+    private readonly onFull: RateLimitFullStrategy = 'evict-lowest',
   constructor(cfg: RateLimitConfig) {
     this.enabled = cfg.enabled ?? true;
     this.windowMs = cfg.windowMs ?? 60_000;
@@ -219,6 +236,19 @@ export class RateLimiter {
       return { allowed: true, remaining: Infinity, limit: Infinity, resetAt, retryAfter: 0 };
     }
 
+      // New window — reclaim expired buckets first, then apply onFull strategy if still at capacity
+        if (!this.makeRoom(ts)) {
+          return {
+            allowed: false,
+            remaining: 0,
+            limit: this.maxRequests,
+            resetAt,
+            retryAfter: Math.min(
+              Math.ceil(this.windowMs / 1000),
+              Math.max(1, resetAt - Math.floor(ts / 1000)),
+            ),
+          };
+        }
     const { count, windowStarted } = await this.store.increment(`${policy}:${key}`, this.windowMs);
     const windowResetAt = Math.ceil((windowStarted + this.windowMs) / 1000);
 
@@ -245,6 +275,60 @@ export class RateLimiter {
     };
   }
 
+  /**
+   * Free at least one slot in `this.clients`.
+   * 1. Reclaim expired buckets in chunks (amortized) so expired entries are
+   *    always removed before any live bucket.
+   * 2. If still at capacity, apply `onFull`:
+   *    - `'deny'`: refuse the new key.
+   *    - `'evict-lowest'`: evict the active bucket with the lowest count
+   *      strictly below `maxRequests`; never evict a throttled bucket.
+   * Returns `true` if a slot is available, `false` if the new key must be denied.
+   */
+  private makeRoom(ts: number): boolean {
+    let reclaimed = 0;
+    let scanned = 0;
+    for (const [k, b] of this.clients) {
+      if (ts - b.windowStarted >= this.windowMs) {
+        this.clients.delete(k);
+        reclaimed += 1;
+      }
+      scanned += 1;
+      if (reclaimed > 0 && scanned % EVICT_SWEEP_CHUNK === 0) {
+        break;
+      }
+    }
+    if (this.clients.size < this.maxClients) {
+      return true;
+    }
+
+    if (this.onFull === 'deny') {
+      return false;
+    }
+
+    let lowestKey: string | undefined;
+    let lowestCount = this.maxRequests;
+    for (const [k, b] of this.clients) {
+      if (b.count < lowestCount) {
+        lowestCount = b.count;
+        lowestKey = k;
+        if (lowestCount === 0) {
+          break;
+        }
+      }
+    }
+
+    if (lowestKey !== undefined) {
+      this.clients.delete(lowestKey);
+      return true;
+    }
+
+    // Every tracked bucket is at or over its limit — never evict throttled keys.
+    return false;
+  }
+
+    const onFull = cfg.onFull ?? 'evict-lowest';
+        new PolicyLimiter(cfg.limits[name], this.windowMs, maxClients, this.now, onFull),
   /** Remove expired buckets across all policies (call periodically if desired). */
   evictStale(): void {
     void this.store.evictStale?.();
