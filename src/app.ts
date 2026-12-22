@@ -52,7 +52,7 @@ import {
 import { createLogger, type Logger, randomUUID } from './logger';
 import { ChainReader, SorobanRpcChainReader } from './chain';
 import { buildEscrowTransaction, TxBuildError, type RpcClient } from './stellar/escrowTxBuilder';
-import { createRegistry, type Registry, HTTP_DURATION_BUCKETS } from './metrics';
+import { createRegistry, createRateLimitStoreErrorsCounter, type Registry, HTTP_DURATION_BUCKETS } from './metrics';
 import { bearerToken, secureEqual } from './utils/secureCompare';
 import { StrKey, Keypair } from '@stellar/stellar-sdk';
 import { randomBytes } from 'crypto';
@@ -344,6 +344,29 @@ export function createApp(
     apiKeyClock: deps.apiKeyClock,
   };
   const rateLimitKey = (req: Request): string => principalOf(req, principalOpts) ?? req.ip ?? 'unknown';
+  const rateLimitStoreErrorsTotal = createRateLimitStoreErrorsCounter(registry);
+  let rateLimitStoreFailureLogged = false;
+
+  /**
+   * Await the configured store. Store failures fail open (return null) so an
+   * outage in a shared counter backend cannot take down the API; the first
+   * failure is logged and every failure is counted per policy.
+   */
+  const checkRateLimit = async (policy: RateLimitPolicy, key: string) => {
+    try {
+      return await rateLimiter.check(policy, key);
+    } catch (err) {
+      rateLimitStoreErrorsTotal.inc({ policy });
+      if (!rateLimitStoreFailureLogged) {
+        rateLimitStoreFailureLogged = true;
+        logger.warn('rate limit store unavailable; failing open', {
+          policy,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return null;
+    }
+  };
 
   /**
    * Express middleware factory: checks the named policy for the caller
@@ -351,10 +374,11 @@ export function createApp(
    * and falls through transparently when allowed.
    * On breach: sets RFC-compliant headers and throws 429 rate_limited.
    */
-  const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => void) =>
-    (req: Request, res: Response, next: NextFunction) => {
+  const rateLimit = (policy: RateLimitPolicy): ((req: Request, res: Response, next: NextFunction) => Promise<void>) =>
+    async (req: Request, res: Response, next: NextFunction) => {
       const key = rateLimitKey(req);
-      const result = rateLimiter.check(policy, key);
+      const result = await checkRateLimit(policy, key);
+      if (!result) return next();
       // Always attach standard headers on non-exempt responses
       if (Number.isFinite(result.limit)) {
         res.setHeader('RateLimit-Limit', String(result.limit));
@@ -370,9 +394,10 @@ export function createApp(
     };
 
   /** Chain read rate limit: 429 chain_rate_limited (keeps existing error code/message). */
-  const allowChainRead = (req: Request, res: Response) => {
+  const allowChainRead = async (req: Request, res: Response) => {
     const key = rateLimitKey(req);
-    const result = rateLimiter.check('chain', key);
+    const result = await checkRateLimit('chain', key);
+    if (!result) return;
     if (Number.isFinite(result.limit)) {
       res.setHeader('RateLimit-Limit', String(result.limit));
       res.setHeader('RateLimit-Remaining', String(result.remaining));
@@ -664,7 +689,7 @@ export function createApp(
   v1.get(
     '/chain/contracts/:chainId',
     wrap(async (req, res) => {
-      allowChainRead(req, res);
+      await allowChainRead(req, res);
       const chainId = chainIdParam(req.params.chainId);
       const result = await chainCache.get(`contract:${chainId}`, () => chainClient().getContract(chainId));
       return { ...result.value, source: 'chain', latestLedger: result.latestLedger };
@@ -673,7 +698,7 @@ export function createApp(
   v1.get(
     '/chain/reputation/:address',
     wrap(async (req, res) => {
-      allowChainRead(req, res);
+      await allowChainRead(req, res);
       const address = req.params.address;
       if (!isValidStellarAddress(address)) {
         throw new HttpError(400, 'invalid_address', 'address must be a valid Stellar account');
