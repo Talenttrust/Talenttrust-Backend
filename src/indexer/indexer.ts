@@ -234,6 +234,8 @@ export class EventIndexer {
       lastError: this.lastError,
       eventsStored: (this.store as any).getEventsStored?.() ?? 0,
       lagLedgers,
+      latestLedger: this.latestLedger > 0 ? this.latestLedger : null,
+      lastIndexedLedger: this.lastIndexedLedger >= 0 ? this.lastIndexedLedger : null,
       gapDetected: this.gapDetected,
     };
   }

@@ -3,7 +3,7 @@ import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 import { PauseGuard, defaultRpcReader } from '../src/pauseGuard';
 
-const contract = { client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] };
+const contract = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] };
 
 describe('pause guard', () => {
   afterEach(() => {

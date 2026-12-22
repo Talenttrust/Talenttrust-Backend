@@ -143,6 +143,8 @@ export interface IndexerState {
   lastError: string | null;
   eventsStored: number;
   lagLedgers: number;
+  latestLedger: number | null;
+  lastIndexedLedger: number | null;
   gapDetected: boolean;
 }
 
