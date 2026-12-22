@@ -61,6 +61,7 @@ import { buildChallenge, verifyChallenge, consumeNonce } from './auth/challenge'
 import { isSignatureScheme, verifyChallengeSignature } from './auth/signature';
 import { issueWalletToken } from './auth/jwt';
 import { createRequireAuth, WalletAuthRequest } from './auth/middleware';
+import { RefreshTokenStore, TokenRevocationList } from './auth/revocation';
 import { InMemoryAuthStateStore, type AuthStateStore } from './auth/revocation';
 import { ReceiptManager, hashContractState, verifyReceipt } from './receipts';
 import { createRateLimiterFromEnv, type RateLimitPolicy } from './rateLimit';
@@ -243,10 +244,13 @@ export function createApp(deps: AppDeps = {}) {
       process.env.RECEIPT_SIGNING_SECRET,
       process.env.RECEIPT_SIGNING_SECRETS_PREVIOUS,
     ));
+  const refreshTokens = new RefreshTokenStore({ now: auth.now });
+  const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, revokedTokens, refreshTokens);
   // Shared or per-process store for challenge nonces and revoked token jtis.
   const authStateStore: AuthStateStore = deps.authStateStore ?? new InMemoryAuthStateStore({ now: auth.now });
   const requireAuth = createRequireAuth(auth.secret, auth.now, auth.required, authStateStore);
   // Logout always needs a valid token, even in legacy (auth optional) mode.
+  const requireToken = createRequireAuth(auth.secret, auth.now, true, revokedTokens, refreshTokens);
   const requireToken = createRequireAuth(auth.secret, auth.now, true, authStateStore);
 
   const app = express();
@@ -668,18 +672,59 @@ export function createApp(deps: AppDeps = {}) {
       const acquired = await consumeNonce(result.payload.nonce, remainingTtlMs, authStateStore);
       if (!acquired) throw new HttpError(401, 'challenge_replayed', 'Challenge verification failed');
 
-      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now);
+      const refresh = refreshTokens.createFamily(address, config.walletRefreshTtlSeconds);
+      if (!refresh) throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+      const { token, expiresAt } = issueWalletToken(address, auth.secret, auth.now, {
+        familyId: refresh.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return {
+        token,
+        tokenType: 'Bearer',
+        expiresAt,
+        refreshToken: refresh.refreshToken,
+        refreshExpiresAt: refresh.expiresAt,
+      };
+    }),
+  );
+
+  // POST /api/v1/auth/refresh { refreshToken } — single-use, hash-backed rotation.
+  v1.post(
+    '/auth/refresh',
+    rateLimit('auth'),
+    wrap((req) => {
+      const refreshToken = req.body?.refreshToken;
+      if (typeof refreshToken !== 'string' || !refreshToken) {
+        throw new HttpError(400, 'invalid_refresh_token', 'refreshToken is required');
+      }
+      const rotated = refreshTokens.rotate(refreshToken, config.walletRefreshTtlSeconds);
+      if (!rotated.ok) {
+        if (rotated.reason === 'capacity') {
+          throw new HttpError(503, 'auth_unavailable', 'Refresh token capacity is temporarily exhausted');
+        }
+        throw new HttpError(
+          401,
+          rotated.reason === 'reused' ? 'refresh_token_reused' : 'invalid_refresh_token',
+          rotated.reason === 'reused' ? 'Refresh token reuse detected; the session has been revoked' : 'Refresh token is invalid or expired',
+        );
+      }
+      const { token, expiresAt } = issueWalletToken(rotated.address, auth.secret, auth.now, {
+        familyId: rotated.familyId,
+        ttlSeconds: config.walletTokenTtlSeconds,
+      });
+      return { token, tokenType: 'Bearer', expiresAt, refreshToken: rotated.refreshToken, refreshExpiresAt: rotated.expiresAt };
       return { token, tokenType: 'Bearer', expiresAt, signatureScheme: verified.scheme };
     }),
   );
 
-  // POST /api/v1/auth/logout  (Authorization: Bearer <token>) — revokes this token only.
+  // POST /api/v1/auth/logout (Authorization: Bearer <token>) revokes this access token and its refresh family.
   v1.post(
     '/auth/logout',
     requireToken,
     wrap(async (req, res) => {
-      const { jti, exp } = (req as WalletAuthRequest).auth!;
+      const { jti, exp, familyId } = (req as WalletAuthRequest).auth!;
       // verifyWalletToken accepts a token for the whole `exp` second, so keep the entry until it ends.
+      if (familyId) refreshTokens.revokeFamily(familyId);
       await authStateStore.revoke(jti, (exp + 1) * 1000);
       res.status(204).end();
     }),

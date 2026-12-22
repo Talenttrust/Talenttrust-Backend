@@ -3,7 +3,7 @@
   "info": {
     "title": "TalentTrust API",
     "version": "1.0.0",
-    "description": "Milestone-based escrow API for freelancers and clients. State mirrors the TalentTrust Soroban escrow contract on Stellar testnet (CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W). Explorer: https://stellar.expert/explorer/testnet/contract/CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W. Data is held in memory and resets on redeploy.\n\n**Response compression**: The API compresses JSON responses ≥ 1 KB with gzip or Brotli when the client sends an `Accept-Encoding` header. A `Vary: Accept-Encoding` header is included on compressed responses.\n\n**Sparse fieldsets**: GET /contracts and GET /contracts/:id accept a `?fields=` query parameter so clients can download only the fields they need.\n\n**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT. Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`)."
+    "description": "Milestone-based escrow API for freelancers and clients. State mirrors the TalentTrust Soroban escrow contract on Stellar testnet (CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W). Explorer: https://stellar.expert/explorer/testnet/contract/CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W. Data is held in memory and resets on redeploy.\n\n**Response compression**: The API compresses JSON responses ≥ 1 KB with gzip or Brotli when the client sends an `Accept-Encoding` header. A `Vary: Accept-Encoding` header is included on compressed responses.\n\n**Sparse fieldsets**: GET /contracts and GET /contracts/:id accept a `?fields=` query parameter so clients can download only the fields they need.\n\n**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT and an opaque refresh token. Use `POST /api/v1/auth/refresh` to rotate the refresh token; reuse revokes that token family. Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`)."
   },
   "servers": [
     {
@@ -2973,8 +2973,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Revoke the presented wallet token",
-        "description": "Revokes the bearer token by its `jti` until it would have expired. Later requests with that token get 401 with `WWW-Authenticate: Bearer`; other tokens of the same wallet keep working. The revocation list is held in memory per process.",
+        "summary": "Revoke the presented wallet token and its refresh family",
+        "description": "Revokes the bearer token by its `jti` and its refresh-token family. All access and refresh tokens in that family are rejected. Revocation state is held in memory per process and is not shared across replicas.",
         "security": [
           {
             "bearerAuth": []
@@ -2982,7 +2982,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Token revoked"
+            "description": "Access token and refresh-token family revoked"
           },
           "400": {
             "$ref": "#/components/responses/InvalidIdempotencyKey"
@@ -3040,6 +3040,7 @@
           "Auth"
         ],
         "summary": "Exchange a signed challenge for a bearer token",
+        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Returns an HS256 access JWT and an opaque refresh token. Access lifetime is configured by `WALLET_TOKEN_TTL_SECONDS` (default 3600 seconds); refresh lifetime is configured by `WALLET_REFRESH_TTL_SECONDS` (default 604800 seconds). Refresh tokens are stored as hashes.",
         "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Accepts a raw signature over the challenge UTF-8 bytes or a SEP-53 signed-message signature (SHA-256(\"Stellar Signed Message:\\n\" + challenge)). Supply `signatureScheme` to restrict verification to one scheme; otherwise both are tried and the response reports the matched scheme. Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.",
         "requestBody": {
           "required": true,
@@ -3053,7 +3054,7 @@
         },
         "responses": {
           "200": {
-            "description": "Token issued.",
+            "description": "Access and refresh tokens issued.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3106,6 +3107,129 @@
           },
           "500": {
             "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refresh-token storage is at capacity (auth_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Rotate a single-use refresh token",
+        "description": "Accepts an opaque refresh token and returns a new access/refresh pair. The supplied token is invalidated. Reusing a consumed token revokes the whole family, including family-bound access JWTs. Refresh state is per-process in memory; use a shared atomic store for multi-instance deployments. Responses are no-store.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated access and refresh tokens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Invalid/expired refresh token or reuse detected; reuse revokes its family.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/IdempotencyKeyReused"
+          },
+          "429": {
+            "description": "Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refresh-token storage is at capacity (auth_unavailable).",
             "content": {
               "application/json": {
                 "schema": {
@@ -9853,9 +9977,17 @@
           "expiresAt",
           "signatureScheme"
         ],
+        "required": [
+          "token",
+          "tokenType",
+          "expiresAt",
+          "refreshToken",
+          "refreshExpiresAt"
+        ],
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "description": "Short-lived HS256 access JWT."
           },
           "tokenType": {
             "type": "string",
@@ -9874,6 +10006,27 @@
               "sep53"
             ],
             "description": "Signature scheme that verified the submitted challenge signature."
+          },
+          "refreshToken": {
+            "type": "string",
+            "description": "Opaque single-use refresh bearer value; only its SHA-256 hash is stored server-side."
+          },
+          "refreshExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque refresh token returned by token issuance or the previous rotation."
           }
         }
       },

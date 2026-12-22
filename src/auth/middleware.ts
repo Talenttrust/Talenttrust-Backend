@@ -10,6 +10,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { HttpError } from '../amount-error';
 import { verifyWalletToken } from './jwt';
+import type { RefreshTokenStore, TokenRevocationList } from './revocation';
 import type { AuthStateStore, TokenRevocationList } from './revocation';
 
 /** Augmented Express request with the authenticated wallet address. */
@@ -19,6 +20,8 @@ export interface WalletAuth {
   jti: string;
   /** Token expiry (epoch seconds). */
   exp: number;
+  /** Refresh-token family/session id, when the token was issued with refresh support. */
+  familyId?: string;
 }
 export interface WalletAuthRequest extends Request {
   auth?: WalletAuth;
@@ -39,6 +42,7 @@ export function createRequireAuth(
   secret: string,
   nowFn: () => number = Date.now,
   required = true,
+  refreshTokens?: RefreshTokenStore,
   revocations?: Pick<AuthStateStore, 'isRevoked'> | TokenRevocationList,
 ) {
   return function requireAuth(req: WalletAuthRequest, res: Response, next: NextFunction): void {
@@ -52,7 +56,14 @@ export function createRequireAuth(
 
     const result = verifyWalletToken(header.slice(7).trim(), secret, nowFn);
     if (!result.ok) return fail('Invalid or expired token.');
+    if (result.familyId && refreshTokens?.isFamilyRevoked(result.familyId)) return fail('Session has been revoked.');
 
+    req.auth = {
+      address: result.address,
+      jti: result.jti,
+      exp: result.exp,
+      ...(result.familyId ? { familyId: result.familyId } : {}),
+    };
     const finish = (revoked: boolean) => {
       if (revoked) return fail('Token has been revoked.');
       req.auth = { address: result.address, jti: result.jti, exp: result.exp };

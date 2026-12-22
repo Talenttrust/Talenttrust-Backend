@@ -1,16 +1,13 @@
 /**
  * @module auth/revocation
- * @description Bounded, in-memory revocation list for wallet JWTs keyed by `jti`.
+ * @description Per-process auth revocation and refresh-token state.
  *
- * Each entry lives only until the revoked token would have expired anyway, so
- * the list never grows beyond the set of still-valid revoked tokens. A hard
- * capacity bound evicts the least recently revoked entry first (LRU) so a flood
- * of logouts cannot exhaust memory.
- *
- * @security The list is per process: on a multi-instance or serverless
- * deployment a token revoked on one instance is still accepted by the others
- * until it expires. Use short token lifetimes or a shared store if that matters.
+ * Both stores are intentionally in-memory to match the current wallet-auth
+ * architecture. Deployments with multiple instances or restarts need a shared
+ * durable implementation for revocation and refresh rotation to be global.
  */
+
+import { createHash, randomBytes, randomUUID } from 'crypto';
 
 export const DEFAULT_REVOCATION_CAPACITY = 10_000;
 export const DEFAULT_NONCE_CAPACITY = 10_000;
@@ -34,6 +31,7 @@ export interface AuthStateStore {
   /** Return `true` while `jti` is revoked and not yet expired. */
   isRevoked(jti: string): Promise<boolean>;
 }
+export const DEFAULT_REFRESH_TOKEN_CAPACITY = 100_000;
 
 export interface TokenRevocationListOptions {
   /** Maximum number of revoked jtis kept at once (default 10 000). */
@@ -146,6 +144,130 @@ export class InMemoryAuthStateStore implements AuthStateStore {
   private pruneNonces(now: number): void {
     for (const [nonce, expiresAt] of this.nonces) {
       if (expiresAt <= now) this.nonces.delete(nonce);
+    }
+  }
+}
+
+export interface RefreshTokenStoreOptions {
+  /** Maximum live token hashes; on exhaustion, issue/rotation fails closed. */
+  capacity?: number;
+  /** Injectable clock (epoch ms); defaults to Date.now. */
+  now?: () => number;
+}
+
+interface RefreshRecord {
+  familyId: string;
+  expiresAtMs: number;
+  used: boolean;
+}
+
+interface RefreshFamily {
+  address: string;
+  expiresAtMs: number;
+  revoked: boolean;
+}
+
+export interface IssuedRefreshToken {
+  refreshToken: string;
+  familyId: string;
+  expiresAt: string;
+}
+
+export type RotateRefreshResult =
+  | ({ ok: true; address: string } & IssuedRefreshToken)
+  | { ok: false; reason: 'invalid' | 'reused' | 'capacity' };
+
+/**
+ * Opaque refresh-token state. Only SHA-256 hashes are stored; raw bearer values
+ * are returned once. All state transitions are synchronous, making compare-and-
+ * rotate atomic within this Node process. Reusing a consumed token revokes every
+ * access/refresh token bearing the same family id until that family expires.
+ */
+export class RefreshTokenStore {
+  private readonly records = new Map<string, RefreshRecord>();
+  private readonly families = new Map<string, RefreshFamily>();
+  private readonly capacity: number;
+  private readonly now: () => number;
+
+  constructor(options: RefreshTokenStoreOptions = {}) {
+    this.capacity = Math.max(1, options.capacity ?? DEFAULT_REFRESH_TOKEN_CAPACITY);
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Create a new refresh family. Returns null rather than evicting live security state. */
+  createFamily(address: string, ttlSeconds: number): IssuedRefreshToken | null {
+    this.prune();
+    if (this.records.size >= this.capacity) return null;
+    const familyId = randomUUID();
+    const refreshToken = randomBytes(32).toString('base64url');
+    const expiresAtMs = this.now() + ttlSeconds * 1000;
+    this.records.set(this.hash(refreshToken), { familyId, expiresAtMs, used: false });
+    this.families.set(familyId, { address, expiresAtMs, revoked: false });
+    return { refreshToken, familyId, expiresAt: new Date(expiresAtMs).toISOString() };
+  }
+
+  /** Rotate a live token; reuse revokes its entire family before returning. */
+  rotate(refreshToken: string, ttlSeconds: number): RotateRefreshResult {
+    this.prune();
+    const hash = this.hash(refreshToken);
+    const record = this.records.get(hash);
+    if (!record || record.expiresAtMs <= this.now()) return { ok: false, reason: 'invalid' };
+
+    const family = this.families.get(record.familyId);
+    if (!family || family.revoked) return { ok: false, reason: 'invalid' };
+    if (record.used) {
+      this.revokeFamily(record.familyId);
+      return { ok: false, reason: 'reused' };
+    }
+    if (this.records.size >= this.capacity) return { ok: false, reason: 'capacity' };
+
+    const refreshTokenNext = randomBytes(32).toString('base64url');
+    const expiresAtMs = this.now() + ttlSeconds * 1000;
+    record.used = true;
+    this.records.set(this.hash(refreshTokenNext), {
+      familyId: record.familyId,
+      expiresAtMs,
+      used: false,
+    });
+    family.expiresAtMs = expiresAtMs;
+    return {
+      ok: true,
+      refreshToken: refreshTokenNext,
+      familyId: record.familyId,
+      address: family.address,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  /** Revoke refresh and access credentials associated with a family. */
+  revokeFamily(familyId: string): void {
+    this.prune();
+    const family = this.families.get(familyId);
+    if (family && family.expiresAtMs > this.now()) family.revoked = true;
+  }
+
+  isFamilyRevoked(familyId: string): boolean {
+    this.prune();
+    return this.families.get(familyId)?.revoked ?? false;
+  }
+
+  /** Live refresh token records (including consumed hashes, needed for replay detection). */
+  get size(): number {
+    this.prune();
+    return this.records.size;
+  }
+
+  private hash(token: string): string {
+    return createHash('sha256').update(token, 'utf8').digest('hex');
+  }
+
+  private prune(): void {
+    const now = this.now();
+    for (const [hash, record] of this.records) {
+      if (record.expiresAtMs <= now) this.records.delete(hash);
+    }
+    for (const [familyId, family] of this.families) {
+      if (family.expiresAtMs <= now) this.families.delete(familyId);
     }
   }
 }
