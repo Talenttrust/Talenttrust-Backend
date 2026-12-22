@@ -412,10 +412,6 @@ export interface TxStatusResponse {
   contractError?: ContractErrorInfo;
 }
 
-const DEFAULT_WAIT_TIMEOUT_MS = 20_000;
-const DEFAULT_POLL_INTERVAL_MS = 1_000;
-const DEFAULT_MAX_CONCURRENT_WAITS = 25;
-
 export interface TxRelayOptions {
   rpcClient?: RpcClient;
   cacheMax?: number;
@@ -425,6 +421,15 @@ export interface TxRelayOptions {
   pollIntervalMs?: number;
   maxConcurrentWaits?: number;
   retryAfterSeconds?: number;
+}
+
+/** Resolve a relay limit from an explicit option, else the environment-backed default. */
+function positiveIntOr(name: string, provided: number | undefined, fallback: number): number {
+  const value = provided ?? fallback;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`Invalid TxRelay ${name}: ${value}. Must be a positive integer.`);
+  }
+  return value;
 }
 
 export function isConnectionOrTimeoutError(err: unknown): boolean {
@@ -454,9 +459,12 @@ export class TxRelay {
   private rpcClient?: RpcClient;
   private readonly networkPassphrase?: string;
   private readonly contractId?: string;
-  private readonly waitTimeoutMs: number;
-  private readonly pollIntervalMs: number;
-  private readonly maxConcurrentWaits: number;
+  /** Milliseconds a `?wait=true` request may keep polling for. */
+  public readonly waitTimeoutMs: number;
+  /** Milliseconds between RPC status polls while waiting. */
+  public readonly pollIntervalMs: number;
+  /** Concurrent long-poll requests served before further waits get 503. */
+  public readonly maxConcurrentWaits: number;
   public readonly retryAfterSeconds: number;
   private activeWaits = 0;
 
@@ -465,10 +473,29 @@ export class TxRelay {
     this.rpcClient = opts.rpcClient;
     this.networkPassphrase = opts.networkPassphrase;
     this.contractId = opts.contractId;
-    this.waitTimeoutMs = opts.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
-    this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-    this.maxConcurrentWaits = opts.maxConcurrentWaits ?? DEFAULT_MAX_CONCURRENT_WAITS;
-    this.retryAfterSeconds = opts.retryAfterSeconds ?? 5;
+
+    const waitTimeoutMs = positiveIntOr('waitTimeoutMs', opts.waitTimeoutMs, config.txWaitTimeoutMs);
+    const pollIntervalMs = positiveIntOr('pollIntervalMs', opts.pollIntervalMs, config.txPollIntervalMs);
+    const maxConcurrentWaits = positiveIntOr(
+      'maxConcurrentWaits',
+      opts.maxConcurrentWaits,
+      config.txMaxConcurrentWaits,
+    );
+    const retryAfterSeconds = positiveIntOr(
+      'retryAfterSeconds',
+      opts.retryAfterSeconds,
+      config.txRetryAfterSeconds,
+    );
+    if (pollIntervalMs > waitTimeoutMs) {
+      throw new Error(
+        `Invalid TxRelay poll interval ${pollIntervalMs}ms: it must not exceed the wait timeout ${waitTimeoutMs}ms`,
+      );
+    }
+
+    this.waitTimeoutMs = waitTimeoutMs;
+    this.pollIntervalMs = pollIntervalMs;
+    this.maxConcurrentWaits = maxConcurrentWaits;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   private getRpc(): RpcClient {
