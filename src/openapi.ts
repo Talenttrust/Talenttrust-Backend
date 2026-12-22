@@ -1063,6 +1063,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'CSV escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description:
           'Streams a RFC 4180 CSV file of all escrow contracts where the address is client or ' +
           'freelancer, filtered by creation date. Cells beginning with `=`, `+`, `-`, `@`, tab, ' +
@@ -1109,6 +1110,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
@@ -1116,6 +1119,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'JSON escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description: 'Same rows as the CSV endpoint, returned as JSON for programmatic use.',
         parameters: [
           { name: 'address', in: 'path', required: true, schema: { type: 'string' }, description: 'Stellar address' },
@@ -1148,6 +1152,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
