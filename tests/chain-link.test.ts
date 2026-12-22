@@ -40,7 +40,7 @@ describe('Soroban Escrow Linking & Parity Verification', () => {
   beforeEach(() => {
     store = new EscrowStore();
     fakeChain = new FakeChainReader();
-    app = createApp(store, fakeChain);
+    app = createApp({ store, chainReader: fakeChain });
   });
 
   describe('POST /api/v1/contracts/:id/link', () => {
@@ -782,5 +782,40 @@ describe('EscrowStore.reconcileParity', () => {
     const timed = await store2.reconcileParity(new VerySlowReader() as any, { concurrency: 2, timeBudgetMs: 10 });
     expect(timed.checked).toBeLessThan(5);
     expect(timed.timedOut).toBe(true);
+  });
+
+  it('findByEscrowId looks up linked contracts in O(1) and stays in sync with link, delete, and importState', async () => {
+    const store = new EscrowStore();
+    const fakeChain = new FakeChainReader();
+    const c = store.create({
+      client: 'GA',
+      freelancer: 'GB',
+      token: DEFAULT_TOKEN,
+      milestones: [{ amount: 100 }],
+    });
+    fakeChain.escrows.set('ESCROW-42', {
+      client: 'GA',
+      freelancer: 'GB',
+      token: DEFAULT_TOKEN,
+      totalAmount: '100',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '100', released: false }],
+      reputationIssued: false,
+    });
+
+    expect(store.findByEscrowId('ESCROW-42')).toBeUndefined();
+    await store.linkEscrow(c.id, 'ESCROW-42', fakeChain);
+    expect(store.findByEscrowId('ESCROW-42')?.id).toBe(c.id);
+
+    // Snapshot round-trip rebuilds the index
+    const restored = new EscrowStore();
+    restored.importState(store.exportState());
+    expect(restored.findByEscrowId('ESCROW-42')?.id).toBe(c.id);
+
+    // Deleting a linked contract removes it from the index
+    store.delete(c.id, 'GA');
+    expect(store.findByEscrowId('ESCROW-42')).toBeUndefined();
   });
 });

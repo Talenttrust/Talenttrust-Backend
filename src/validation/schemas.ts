@@ -182,6 +182,13 @@ export const UpdateTemplateBody = z
   );
 
 export const TemplateOwnerQuery = z.object({ owner: StellarPublicKey }).strict();
+export const TemplateOwnerQuery = z
+  .object({
+    owner: z.string().min(1),
+    limit: z.string().optional().meta({ description: 'Page size (1–100, default 20)' }),
+    cursor: z.string().optional().meta({ description: 'Opaque cursor from a previous page.nextCursor' }),
+  })
+  .strict();
 
 export const DeleteTemplateBody = z.object({ owner: StellarPublicKey }).strict();
 
@@ -217,6 +224,39 @@ export const RateBody = z
   .strict();
 
 export const CancelBody = z.object({}).strict();
+
+export const EditContractBody = z
+  .object({
+    client: z.string().min(1).optional(),
+    title: z.string().max(120).optional(),
+    milestones: Milestones.optional(),
+  })
+  .strict();
+
+export const ExtendDeadlineBody = z
+  .object({
+    client: z.string().min(1).optional(),
+    // Validated (range-checked against the store clock) by EscrowStore.extendDeadline.
+    fundingDeadline: z.string().meta({
+      format: 'date-time',
+      description: 'Later than the current deadline, at most 90 days from now',
+    }),
+  })
+  .strict();
+
+export const CreateReviewBody = z
+  .object({
+    reviewer: z.string().min(1).optional().meta({ description: 'Client or freelancer address of the contract' }),
+    rating: z.number().int().min(1).max(5),
+    comment: z.string().max(1000).optional().meta({ description: 'Trimmed; control characters rejected' }),
+  })
+  .strict();
+
+export const LinkEscrowBody = z
+  .object({
+    escrowId: z.string().trim().min(1).meta({ description: 'On-chain escrow identifier' }),
+  })
+  .strict();
 
 export const ListQuery = z
   .object({
@@ -260,6 +300,10 @@ export type DisputeBodyType = z.infer<typeof DisputeBody>;
 export type ResolveBodyType = z.infer<typeof ResolveBody>;
 export type RateBodyType = z.infer<typeof RateBody>;
 export type CancelBodyType = z.infer<typeof CancelBody>;
+export type EditContractBodyType = z.infer<typeof EditContractBody>;
+export type ExtendDeadlineBodyType = z.infer<typeof ExtendDeadlineBody>;
+export type CreateReviewBodyType = z.infer<typeof CreateReviewBody>;
+export type LinkEscrowBodyType = z.infer<typeof LinkEscrowBody>;
 export type ListQueryType = z.infer<typeof ListQuery>;
 export type ReputationAddressParamType = z.infer<typeof ReputationAddressParam>;
 export type ReputationListQueryType = z.infer<typeof ReputationListQuery>;

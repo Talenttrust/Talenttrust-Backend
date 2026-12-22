@@ -18,7 +18,7 @@ describe('funding deadlines and expiry', () => {
     delete process.env.CRON_SECRET;
     now = START;
     store = new EscrowStore(() => new Date(now));
-    app = createApp(store);
+    app = createApp({ store });
   });
 
   describe('creation validation and lazy expiry', () => {

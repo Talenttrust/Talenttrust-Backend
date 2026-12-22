@@ -1,11 +1,17 @@
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
 import { createApp } from '../src/app';
 import { ContractStatus, EscrowStore, HttpError } from '../src/store';
 import { Action, AllowedAction, describeStateMachine } from '../src/stateMachine';
 
+const CLIENT = Keypair.random().publicKey();
+const FREELANCER = Keypair.random().publicKey();
+const OUTSIDER = Keypair.random().publicKey();
+
 const actions: Action[] = ['deposit', 'release', 'dispute', 'resolve', 'cancel', 'rate'];
 // Advisory callers: only the dispute party check looks at `as`.
 const callers = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', outsider: 'GX', anonymous: undefined };
+const callers = { client: CLIENT, freelancer: FREELANCER, outsider: OUTSIDER, anonymous: undefined };
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -16,6 +22,7 @@ function fixture(status: ContractStatus = 'Created') {
   let now = Date.now();
   const store = new EscrowStore(() => new Date(now));
   const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: [10, 20] });
+  const c = store.create({ client: CLIENT, freelancer: FREELANCER, milestones: [10, 20] });
   switch (status) {
     case 'Created':
       store.deposit(c.id, 15);
@@ -31,10 +38,12 @@ function fixture(status: ContractStatus = 'Created') {
     case 'Disputed':
       store.deposit(c.id, 15);
       store.openDispute(c.id, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'late');
+      store.openDispute(c.id, CLIENT, 'late');
       break;
     case 'Resolved':
       store.deposit(c.id, 15);
       store.openDispute(c.id, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'late');
+      store.openDispute(c.id, CLIENT, 'late');
       store.resolveDispute(c.id, 5000);
       break;
     case 'Cancelled':
@@ -45,7 +54,7 @@ function fixture(status: ContractStatus = 'Created') {
       break;
   }
   expect(store.get(c.id).status).toBe(status);
-  return { store, id: c.id, app: createApp(store) };
+  return { store, id: c.id, app: createApp({ store }) };
 }
 
 /** Run `action` with the same arguments discovery probed with. */
@@ -107,6 +116,7 @@ describe('state machine and action discovery', () => {
     const allowed = async (status: ContractStatus) => {
       const { app, id } = fixture(status);
       const { body } = await request(app).get(`/api/v1/contracts/${id}/actions`).query({ as: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3' }).expect(200);
+      const { body } = await request(app).get(`/api/v1/contracts/${id}/actions`).query({ as: CLIENT }).expect(200);
       return body.actions.filter((a: AllowedAction) => a.allowed).map((a: AllowedAction) => a.action);
     };
     expect(await allowed('Created')).toEqual(['deposit', 'release', 'dispute', 'cancel']);
@@ -119,10 +129,10 @@ describe('state machine and action discovery', () => {
   });
 
   test('seeded contract lists remaining release indexes and blocks further funding', async () => {
-    const app = createApp(new EscrowStore().seed());
+    const app = createApp({ store: new EscrowStore().seed() });
     const { body } = await request(app)
       .get('/api/v1/contracts/1/actions')
-      .query({ as: 'GCLIENTDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' })
+      .query({ as: CLIENT })
       .expect(200);
     expect(body.status).toBe('Funded');
     expect(body.actions).toContainEqual({ action: 'release', allowed: true, params: { index: [1, 2] } });
@@ -163,7 +173,7 @@ describe('state machine and action discovery', () => {
   test('reports exact remaining capacity for large integer amounts', async () => {
     const store = new EscrowStore();
     const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: ['900719925474099312345'] });
-    const { body } = await request(createApp(store)).get(`/api/v1/contracts/${c.id}/actions`).expect(200);
+    const { body } = await request(createApp({ store })).get(`/api/v1/contracts/${c.id}/actions`).expect(200);
     expect(body.actions.find((a: AllowedAction) => a.action === 'deposit').params.maxDeposit).toBe('900719925474099312345');
     store.deposit(c.id, '900719925474099312345');
     expect(store.get(c.id).status).toBe('Funded');
@@ -177,7 +187,7 @@ describe('state machine and action discovery', () => {
     ['deposit', { amount: 100 }, 409, 'over_funded'],
     ['milestones/19/release', {}, 404, 'milestone_not_found'],
     ['milestones/1/release', {}, 409, 'insufficient_funds'],
-    ['dispute', { raisedBy: 'GX' }, 403, 'forbidden'],
+    ['dispute', { raisedBy: OUTSIDER }, 403, 'forbidden'],
   ] as const)('preserves %s guard errors', async (route, body, status, code) => {
     const { app, store, id } = fixture();
     const before = JSON.stringify(store.get(id));
@@ -188,13 +198,14 @@ describe('state machine and action discovery', () => {
 
   test('existence precedes actor, which precedes status and guards', async () => {
     const { app, id } = fixture('Cancelled');
-    expect((await request(app).post('/api/v1/contracts/999/dispute').send({ raisedBy: 'GX' }).expect(404)).body.error).toBe(
+    expect((await request(app).post('/api/v1/contracts/999/dispute').send({ raisedBy: OUTSIDER }).expect(404)).body.error).toBe(
       'contract_not_found',
     );
-    expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GX' }).expect(403)).body.error).toBe(
+    expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: OUTSIDER }).expect(403)).body.error).toBe(
       'forbidden',
     );
     expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3' }).expect(409)).body.error).toBe(
+    expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: CLIENT }).expect(409)).body.error).toBe(
       'contract_not_active',
     );
     expect((await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 1 }).expect(409)).body.error).toBe(
@@ -223,6 +234,11 @@ describe('state machine and action discovery', () => {
     await request(app).get('/api/v1/contracts/999/actions').expect(404);
     for (const query of ['as=', 'as=a&as=b', 'as[x]=a']) {
       expect((await request(app).get(`/api/v1/contracts/${id}/actions?${query}`).expect(400)).body.error).toBe('invalid_actor');
+    }
+    for (const bad of ['foo', 'GSHORT', 'not-a-stellar-address']) {
+      expect((await request(app).get(`/api/v1/contracts/${id}/actions`).query({ as: bad }).expect(400)).body.error).toBe(
+        'invalid_address',
+      );
     }
     const { body } = await request(app).get('/openapi.json').expect(200);
     expect(body.openapi).toBe('3.0.3');

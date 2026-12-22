@@ -3,7 +3,7 @@ import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 
 describe('request body errors', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
   const validContract = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] };
 
   afterEach(() => jest.restoreAllMocks());
@@ -92,7 +92,7 @@ describe('request body errors', () => {
     jest.spyOn(store, 'create').mockImplementation(() => {
       throw new Error('db password is hunter2');
     });
-    const res = await request(createApp(store)).post('/api/v1/contracts').send(validContract);
+    const res = await request(createApp({ store })).post('/api/v1/contracts').send(validContract);
     expect(res.status).toBe(500);
     expect(res.body.error).toBe('internal_error');
     expect(JSON.stringify(res.body)).not.toContain('hunter2');
@@ -107,7 +107,7 @@ describe('openapi documents body errors', () => {
     ['/api/v1/contracts/{id}/resolve'],
     ['/api/v1/contracts/{id}/reputation'],
   ])('documents 413 and 415 on POST %s', async (path) => {
-    const spec = await request(createApp(new EscrowStore())).get('/openapi.json');
+    const spec = await request(createApp({ store: new EscrowStore() })).get('/openapi.json');
     expect(spec.body.openapi).toBe('3.0.3');
     const responses = spec.body.paths[path].post.responses;
     expect(responses['413']).toBeDefined();
@@ -116,7 +116,7 @@ describe('openapi documents body errors', () => {
 });
 
 describe('primitive JSON bodies outside the body-taking routes', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it.each([
     ['/api/v1/contracts/1/cancel'],

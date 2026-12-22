@@ -461,6 +461,37 @@ export function createRequireAdminRead(apiKeys: ParsedApiKeys, options: ScopedAp
   };
 }
 
+/**
+ * Statement access guard: sets `Cache-Control: private, no-store` on all
+ * statement responses. When wallet auth is enforced (`authRequired`), allows
+ * either a scoped API key with `admin:read` (via `requireAdminRead`) or a
+ * wallet bearer token whose authenticated address matches `:address` (403
+ * `forbidden` otherwise, 401 when missing/invalid). Legacy unauthenticated
+ * mode (`!authRequired`) passes through unchanged.
+ */
+export function createRequireStatementAccess(deps: {
+  authRequired: boolean;
+  apiKeys: ParsedApiKeys;
+  requireAuth: RequestHandler;
+  requireAdminRead: RequestHandler;
+}): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!deps.authRequired) return next();
+    const presentedKey = extractApiKeyFromHeaders(req.headers as Record<string, string | string[] | undefined>);
+    if (deps.apiKeys.keys.length > 0 && presentedKey) {
+      return deps.requireAdminRead(req, res, next);
+    }
+    return deps.requireAuth(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      if (callerOf(req) !== req.params.address) {
+        return next(new HttpError(403, 'forbidden', 'Authenticated address must match requested party address'));
+      }
+      next();
+    });
+  };
+}
+
 export const requireCronSecret = (req: Request) => {
   const expected = process.env.CRON_SECRET;
   if (!expected) throw new HttpError(404, 'not_found', 'Cron endpoint is not configured');

@@ -13,7 +13,7 @@ describe('Cron endpoint', () => {
     process.env.CRON_SECRET = 'test-secret';
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app).post('/api/cron/index-events');
     expect(response.status).toBe(401);
@@ -25,7 +25,7 @@ describe('Cron endpoint', () => {
     process.env.CRON_SECRET = 'test-secret';
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -40,7 +40,7 @@ describe('Cron endpoint', () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
     (indexer as any).rpc = { getEvents: async () => ({ events: [], cursor: 'cursor-0', latestLedger: 100 }) };
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const lower = await request(app).post('/api/cron/index-events').set('Authorization', 'bearer test-secret');
     expect(lower.status).toBe(200);
@@ -55,7 +55,7 @@ describe('Cron endpoint', () => {
     const indexer = new EventIndexer(eventStore);
     // Fake RPC: tests never reach the network.
     (indexer as any).rpc = { getEvents: async () => ({ events: [], cursor: 'cursor-0', latestLedger: 100 }) };
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -105,7 +105,7 @@ describe('Cron endpoint', () => {
       },
     };
 
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .get('/api/cron/index-events')
@@ -124,7 +124,7 @@ describe('Cron endpoint', () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
     (indexer as any).isRunning = true;
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -138,7 +138,7 @@ describe('Cron endpoint', () => {
     delete process.env.CRON_SECRET;
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);
-    const app = createApp(undefined, eventStore, indexer);
+    const app = createApp({ eventStore, eventIndexer: indexer });
 
     const response = await request(app)
       .post('/api/cron/index-events')
@@ -158,6 +158,7 @@ describe('Parity reconciliation cron endpoint', () => {
   const originalCronSecret = process.env.CRON_SECRET;
   const originalMetricsToken = process.env.METRICS_TOKEN;
   const originalBudget = process.env.PARITY_RECONCILE_TIME_BUDGET_MS;
+  const originalConcurrency = process.env.PARITY_RECONCILE_CONCURRENCY;
   const DEFAULT_TOKEN = 'CDEMOTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
   type OnChainEscrow = {
@@ -179,14 +180,20 @@ describe('Parity reconciliation cron endpoint', () => {
     public delays = new Map<string, number>();
     public active = 0;
     public maxActive = 0;
+    public requests: string[] = [];
 
     async getContract(escrowId: string): Promise<{ contract: OnChainEscrow; latestLedger: number } | null> {
       this.active += 1;
       this.maxActive = Math.max(this.maxActive, this.active);
+      this.requests.push(escrowId);
       try {
         const delay = this.delays.get(escrowId) ?? 0;
         if (delay > 0) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          if (Number.isFinite(delay)) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          } else {
+            await new Promise(() => {});
+          }
         }
         if (this.throwFor.has(escrowId)) {
           throw new Error(`Simulated chain read failure for ${escrowId}`);
@@ -252,6 +259,7 @@ describe('Parity reconciliation cron endpoint', () => {
     delete process.env.CRON_SECRET;
     delete process.env.METRICS_TOKEN;
     delete process.env.PARITY_RECONCILE_TIME_BUDGET_MS;
+    delete process.env.PARITY_RECONCILE_CONCURRENCY;
   });
 
   afterEach(() => {
@@ -261,12 +269,14 @@ describe('Parity reconciliation cron endpoint', () => {
     else process.env.METRICS_TOKEN = originalMetricsToken;
     if (originalBudget === undefined) delete process.env.PARITY_RECONCILE_TIME_BUDGET_MS;
     else process.env.PARITY_RECONCILE_TIME_BUDGET_MS = originalBudget;
+    if (originalConcurrency === undefined) delete process.env.PARITY_RECONCILE_CONCURRENCY;
+    else process.env.PARITY_RECONCILE_CONCURRENCY = originalConcurrency;
   });
 
   it('returns 404 when CRON_SECRET is unset (same as requireCronSecret)', async () => {
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app).post('/api/cron/reconcile-parity');
     expect(res.status).toBe(404);
     expect(res.body.error).toBe('not_found');
@@ -276,7 +286,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.CRON_SECRET = 'reconcile-secret';
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app).post('/api/cron/reconcile-parity');
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('cron_unauthorized');
@@ -286,7 +296,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.CRON_SECRET = 'reconcile-secret';
     const chain = new ReconcileFakeChainReader();
     const store = new (require('../src/store').EscrowStore)();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     const res = await request(app)
       .post('/api/cron/reconcile-parity')
       .set('Authorization', 'Bearer wrong-secret');
@@ -300,7 +310,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
 
     const inSyncId = await createLinkedContract(app, store, chain, 'E_IN_SYNC');
     const driftId = await createLinkedContract(app, store, chain, 'E_DRIFT', {
@@ -361,7 +371,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
 
     const okId = await createLinkedContract(app, store, chain, 'E_OK');
     const badId = await createLinkedContract(app, store, chain, 'E_BAD');
@@ -404,7 +414,7 @@ describe('Parity reconciliation cron endpoint', () => {
     const chain = new ReconcileFakeChainReader();
     const { EscrowStore } = require('../src/store');
     const store = new EscrowStore();
-    const app = createApp(store, chain as any);
+    const app = createApp({ store, chainReader: chain as any });
     for (let i = 1; i <= 7; i++) {
       const escrowId = `E_C${i}`;
       await createLinkedContract(app, store, chain, escrowId);
@@ -422,7 +432,7 @@ describe('Parity reconciliation cron endpoint', () => {
     process.env.PARITY_RECONCILE_TIME_BUDGET_MS = '10';
     const chain2 = new ReconcileFakeChainReader();
     const store2 = new EscrowStore();
-    const app2 = createApp(store2, chain2 as any);
+    const app2 = createApp({ store: store2, chainReader: chain2 as any });
     for (let i = 1; i <= 6; i++) {
       const escrowId = `E_T${i}`;
       await createLinkedContract(app2, store2, chain2, escrowId);
@@ -434,6 +444,101 @@ describe('Parity reconciliation cron endpoint', () => {
     expect(budgetRes.status).toBe(200);
     expect(budgetRes.body.checked).toBeLessThan(6);
     expect(budgetRes.body.timedOut).toBe(true);
+  });
+
+  it('reconciles least recently verified contracts first across budget-limited runs', async () => {
+    process.env.CRON_SECRET = 'reconcile-secret';
+    process.env.PARITY_RECONCILE_CONCURRENCY = '1';
+    process.env.PARITY_RECONCILE_TIME_BUDGET_MS = '100';
+    const chain = new ReconcileFakeChainReader();
+    const { EscrowStore } = require('../src/store');
+    const store = new EscrowStore();
+    const app = createApp(store, chain as any);
+
+    const ids: number[] = [];
+    for (const escrowId of ['E_A', 'E_B', 'E_C', 'E_D']) {
+      ids.push(await createLinkedContract(app, store, chain, escrowId));
+    }
+    // E_B was never verified; E_C/E_D were verified earlier; E_A most recently.
+    const internals = store as any;
+    internals.contracts.get(ids[0]).chain.lastVerifiedAt = '2026-01-03T00:00:00.000Z';
+    internals.contracts.get(ids[1]).chain.lastVerifiedAt = '';
+    internals.contracts.get(ids[2]).chain.lastVerifiedAt = '2026-01-01T00:00:00.000Z';
+    internals.contracts.get(ids[3]).chain.lastVerifiedAt = '2026-01-01T00:00:00.000Z';
+    chain.requests = [];
+
+    // Run 1: E_B resolves; the next contract (E_C) hangs past the budget, leaving E_D and E_A skipped.
+    chain.delays.set('E_C', Number.POSITIVE_INFINITY);
+    const run1 = await request(app)
+      .post('/api/cron/reconcile-parity')
+      .set('Authorization', 'Bearer reconcile-secret');
+    expect(run1.status).toBe(200);
+    expect(chain.requests).toEqual(['E_B', 'E_C']);
+    expect(run1.body.checked).toBe(1);
+    expect(run1.body.inSync).toBe(1);
+    expect(run1.body.skipped).toBe(2);
+    expect(run1.body.timedOut).toBe(true);
+    expect(store.get(ids[1]).chain?.lastVerifiedAt).not.toBe('');
+
+    // Run 2: E_B is now freshly verified, so E_C and E_D (older) are checked before E_A/E_B.
+    chain.requests = [];
+    chain.delays.clear();
+    chain.delays.set('E_A', Number.POSITIVE_INFINITY);
+    const run2 = await request(app)
+      .get('/api/cron/reconcile-parity')
+      .set('Authorization', 'Bearer reconcile-secret');
+    expect(run2.status).toBe(200);
+    expect(chain.requests).toEqual(['E_C', 'E_D', 'E_A']);
+    expect(run2.body.checked).toBe(2);
+    expect(run2.body.inSync).toBe(2);
+    expect(run2.body.skipped).toBe(1);
+    expect(run2.body.timedOut).toBe(true);
+    expect(store.get(ids[2]).chain?.lastVerifiedAt).not.toBe('2026-01-01T00:00:00.000Z');
+    expect(store.get(ids[3]).chain?.lastVerifiedAt).not.toBe('2026-01-01T00:00:00.000Z');
+    expect(store.get(ids[0]).chain?.lastVerifiedAt).toBe('2026-01-03T00:00:00.000Z');
+  });
+
+  it('uses PARITY_RECONCILE_CONCURRENCY to bound concurrent chain reads', async () => {
+    process.env.CRON_SECRET = 'reconcile-secret';
+    process.env.PARITY_RECONCILE_CONCURRENCY = '2';
+    const chain = new ReconcileFakeChainReader();
+    const { EscrowStore } = require('../src/store');
+    const store = new EscrowStore();
+    const app = createApp(store, chain as any);
+    for (let i = 1; i <= 4; i++) {
+      await createLinkedContract(app, store, chain, `E_CONC_${i}`);
+      chain.delays.set(`E_CONC_${i}`, 30);
+    }
+    const res = await request(app)
+      .post('/api/cron/reconcile-parity')
+      .set('Authorization', 'Bearer reconcile-secret');
+    expect(res.status).toBe(200);
+    expect(res.body.checked).toBe(4);
+    expect(chain.maxActive).toBeLessThanOrEqual(2);
+    expect(chain.maxActive).toBeGreaterThan(1);
+  });
+
+  it('rejects invalid PARITY_RECONCILE_* values', async () => {
+    process.env.CRON_SECRET = 'reconcile-secret';
+    process.env.PARITY_RECONCILE_CONCURRENCY = '0';
+    const chain = new ReconcileFakeChainReader();
+    const { EscrowStore } = require('../src/store');
+    const store = new EscrowStore();
+    const app = createApp(store, chain as any);
+
+    const badConcurrency = await request(app)
+      .post('/api/cron/reconcile-parity')
+      .set('Authorization', 'Bearer reconcile-secret');
+    expect(badConcurrency.status).toBe(500);
+    expect(badConcurrency.body.error).toBe('internal_error');
+
+    process.env.PARITY_RECONCILE_CONCURRENCY = '2';
+    process.env.PARITY_RECONCILE_TIME_BUDGET_MS = 'not-a-number';
+    const badBudget = await request(app)
+      .post('/api/cron/reconcile-parity')
+      .set('Authorization', 'Bearer reconcile-secret');
+    expect(badBudget.status).toBe(500);
+    expect(badBudget.body.error).toBe('internal_error');
   });
 
   describe('/api/cron/deliver-webhooks', () => {
@@ -465,16 +570,54 @@ describe('Parity reconciliation cron endpoint', () => {
       expect(getRes.body).toHaveProperty('processed');
       expect(getRes.body).toHaveProperty('succeeded');
       expect(getRes.body).toHaveProperty('failed');
+      expect(getRes.body).toHaveProperty('remaining', 0);
+      expect(getRes.body).toHaveProperty('timedOut', false);
       expect(getRes.body).toHaveProperty('checkedAt');
 
       const postRes = await request(app)
-        .post('/api/cron/deliver-webhooks')
+        .post('/api/cron/deliver-webhooks?limit=10&timeBudgetMs=5000')
         .set('Authorization', 'Bearer cron-secret');
       expect(postRes.status).toBe(200);
       expect(postRes.body.processed).toBe(0);
+      expect(postRes.body.remaining).toBe(0);
+      expect(postRes.body.timedOut).toBe(false);
 
       delete process.env.CRON_SECRET;
       delete process.env.WEBHOOK_ADMIN_TOKEN;
+    });
+
+    it('returns 400 for invalid limit or timeBudgetMs query parameters', async () => {
+      process.env.CRON_SECRET = 'cron-secret';
+      const app = createApp();
+      const auth = { Authorization: 'Bearer cron-secret' };
+
+      for (const invalid of ['0', '-1', '1.5', 'abc', '']) {
+        const res = await request(app)
+          .get(`/api/cron/deliver-webhooks?limit=${encodeURIComponent(invalid)}`)
+          .set(auth);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_limit');
+      }
+      const repeatedLimit = await request(app)
+        .get('/api/cron/deliver-webhooks?limit=1&limit=2')
+        .set(auth);
+      expect(repeatedLimit.status).toBe(400);
+      expect(repeatedLimit.body.error).toBe('invalid_limit');
+
+      for (const invalid of ['0', '-100', '1.5', 'abc', '']) {
+        const res = await request(app)
+          .post(`/api/cron/deliver-webhooks?timeBudgetMs=${encodeURIComponent(invalid)}`)
+          .set(auth);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_time_budget');
+      }
+      const repeatedBudget = await request(app)
+        .post('/api/cron/deliver-webhooks?timeBudgetMs=100&timeBudgetMs=200')
+        .set(auth);
+      expect(repeatedBudget.status).toBe(400);
+      expect(repeatedBudget.body.error).toBe('invalid_time_budget');
+
+      delete process.env.CRON_SECRET;
     });
   });
 });

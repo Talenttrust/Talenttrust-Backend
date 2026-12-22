@@ -29,28 +29,28 @@ describe('Prometheus metrics', () => {
 
   it('returns 404 when METRICS_TOKEN is unset', async () => {
     delete process.env.METRICS_TOKEN;
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics');
     expect(res.status).toBe(404);
   });
 
   it('returns 401 without a token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics');
     expect(res.status).toBe(401);
   });
 
   it('returns 401 with a wrong token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer wrong-token');
     expect(res.status).toBe(401);
   });
 
   it('returns 200 with valid exposition format', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
     expect(res.headers['content-type'] || '').toContain('text/plain');
@@ -70,7 +70,7 @@ describe('Prometheus metrics', () => {
 
   it('counts requests by route pattern, not raw path', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     for (let i = 0; i < 3; i++) {
       await request(app).get('/api/v1/contracts/999').expect(404);
     }
@@ -89,7 +89,7 @@ describe('Prometheus metrics', () => {
 
   it('increments escrow_mutations_total for over_funded deposit', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const created = await request(app)
       .post('/api/v1/contracts')
       .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] })
@@ -106,10 +106,10 @@ describe('Prometheus metrics', () => {
 
   it('does not share counters between two createApp() instances', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app1 = createApp(new EscrowStore().seed());
+    const app1 = createApp({ store: new EscrowStore().seed() });
     await request(app1).get('/api/v1/contracts/1').expect(200);
 
-    const app2 = createApp(new EscrowStore());
+    const app2 = createApp({ store: new EscrowStore() });
     const res2 = await request(app2).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res2.status).toBe(200);
     expect(res2.text).not.toContain(':id');
@@ -122,7 +122,7 @@ describe('Prometheus metrics', () => {
   it('labels escrow_value_escrowed and escrow_value_released by token', async () => {
     process.env.METRICS_TOKEN = 'test-token';
     const store = new EscrowStore();
-    const app = createApp(store);
+    const app = createApp({ store });
 
     const c1 = store.create({
       client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKXWPB',
@@ -166,7 +166,7 @@ describe('Prometheus metrics', () => {
     process.env.METRICS_TOKEN = 'test-token';
     const eventStore = new InMemoryEventStore();
     const eventIndexer = new EventIndexer(eventStore);
-    const app = createApp(new EscrowStore(), eventStore, eventIndexer);
+    const app = createApp({ store: new EscrowStore(), eventStore, eventIndexer });
 
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
@@ -183,7 +183,7 @@ describe('Prometheus metrics', () => {
 
   it('populates process_start_time_seconds and process_resident_memory_bytes', async () => {
     process.env.METRICS_TOKEN = 'test-token';
-    const app = createApp(new EscrowStore());
+    const app = createApp({ store: new EscrowStore() });
     const res = await request(app).get('/metrics').set('authorization', 'Bearer test-token');
     expect(res.status).toBe(200);
     expect(res.text).toContain('# TYPE process_start_time_seconds gauge');

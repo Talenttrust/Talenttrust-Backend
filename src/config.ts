@@ -111,6 +111,14 @@ export const config = {
   healthCacheMs: envInt('HEALTH_CACHE_MS', { default: 10000 }),
   /** Max relayed transactions remembered for GET /api/v1/tx. */
   txCacheMax: envInt('TX_CACHE_MAX', { default: 200 }),
+  /** Long-poll ceiling for GET /api/v1/tx/:hash?wait=true (ms). */
+  txWaitTimeoutMs: envInt('TX_WAIT_TIMEOUT_MS', { default: 20_000 }),
+  /** Interval between RPC status polls during a long-poll wait (ms). */
+  txPollIntervalMs: envInt('TX_POLL_INTERVAL_MS', { default: 1_000 }),
+  /** Maximum number of concurrent long-poll wait requests. */
+  txMaxConcurrentWaits: envInt('TX_MAX_CONCURRENT_WAITS', { default: 25 }),
+  /** Retry-After seconds advertised on TRY_AGAIN_LATER / chain-unavailable responses. */
+  txRetryAfterSeconds: envInt('TX_RETRY_AFTER_SECONDS', { default: 5 }),
   /** Maximum audit entries retained in memory before oldest entries are evicted. */
   auditMaxEntries: envInt('AUDIT_MAX_ENTRIES', { default: 100_000 }),
 };

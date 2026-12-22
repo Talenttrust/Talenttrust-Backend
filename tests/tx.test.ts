@@ -123,7 +123,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       sendTransaction: jest.fn(),
       getTransaction: jest.fn(),
     };
-    const app = createApp(new EscrowStore(), new TxRelay({ rpcClient: mockRpc }));
+    const app = createApp({ store: new EscrowStore(), txRelay: new TxRelay({ rpcClient: mockRpc }) });
 
     beforeEach(() => {
       mockRpc.sendTransaction.mockReset();
@@ -277,7 +277,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         getTransaction: jest.fn(),
       };
       relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 7 });
-      app = createApp(new EscrowStore(), relay);
+      app = createApp({ store: new EscrowStore(), txRelay: relay });
     });
 
     it('handles sendTransaction PENDING -> 202 { hash, status: PENDING }', async () => {
@@ -756,7 +756,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         getTransaction: jest.fn(),
       };
       const relay = new TxRelay({ rpcClient: mockRpc, cacheMax: 3 });
-      const app = createApp(new EscrowStore(), relay);
+      const app = createApp({ store: new EscrowStore(), txRelay: relay });
 
       const hashes: string[] = [];
       const fns: Array<(typeof ESCROW_MUTATING_FUNCTIONS)[number]> = [
@@ -815,7 +815,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
 
   describe('OpenAPI documentation for transaction routes', () => {
     it('documents /api/v1/tx/submit, /api/v1/tx, and /api/v1/tx/{hash} in /openapi.json', async () => {
-      const app = createApp(new EscrowStore());
+      const app = createApp({ store: new EscrowStore() });
       const res = await request(app).get('/openapi.json').expect(200);
       expect(res.body.openapi).toBe('3.0.3');
       expect(res.body.paths['/api/v1/tx/submit']?.post).toBeDefined();
@@ -835,7 +835,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 5 });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)
@@ -855,7 +855,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 5 });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const fakeHash = 'a'.repeat(64);
       const res = await request(app)
@@ -874,7 +874,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)
@@ -893,7 +893,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)
@@ -904,5 +904,221 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       expect(res.body.detail).not.toContain('https://secret-rpc-provider.org');
       expect(res.body.detail).toContain('[redacted-url]');
     });
+  });
+});
+
+const TX_LIMIT_ENV_VARS = [
+  'TX_WAIT_TIMEOUT_MS',
+  'TX_POLL_INTERVAL_MS',
+  'TX_MAX_CONCURRENT_WAITS',
+  'TX_RETRY_AFTER_SECONDS',
+] as const;
+
+function notFoundRpc(): jest.Mocked<RpcClient> {
+  const hash = 'a'.repeat(64);
+  return {
+    sendTransaction: jest.fn(),
+    getTransaction: jest.fn().mockResolvedValue({
+      status: rpc.Api.GetTransactionStatus.NOT_FOUND,
+      txHash: hash,
+      latestLedger: 900,
+      latestLedgerCloseTime: 1700000900,
+      oldestLedger: 1,
+      oldestLedgerCloseTime: 1699990000,
+    }),
+  };
+}
+
+/**
+ * `config` is parsed once when `src/config.ts` is first imported, so env-driven defaults are
+ * exercised through a freshly loaded module graph (as tests/config.test.ts does).
+ */
+function loadTxRelayWithEnv(overrides: Record<string, string | undefined>): typeof TxRelay {
+  const saved: Record<string, string | undefined> = {};
+  for (const name of TX_LIMIT_ENV_VARS) {
+    saved[name] = process.env[name];
+    delete process.env[name];
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    if (saved[k] === undefined) saved[k] = process.env[k];
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    let Relay!: typeof TxRelay;
+    jest.isolateModules(() => {
+      Relay = require('../src/tx').TxRelay;
+    });
+    return Relay;
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+describe('TxRelay long-poll limits from the environment', () => {
+  afterEach(() => {
+    for (const name of TX_LIMIT_ENV_VARS) delete process.env[name];
+    jest.useRealTimers();
+  });
+
+  it('keeps the documented defaults when no TX_* variable is set', () => {
+    const Relay = loadTxRelayWithEnv({});
+    const relay = new Relay({ rpcClient: notFoundRpc() });
+    expect(relay.waitTimeoutMs).toBe(20_000);
+    expect(relay.pollIntervalMs).toBe(1_000);
+    expect(relay.maxConcurrentWaits).toBe(25);
+    expect(relay.retryAfterSeconds).toBe(5);
+  });
+
+  it('uses the TX_* variables as the defaults of a new TxRelay', () => {
+    const Relay = loadTxRelayWithEnv({
+      TX_WAIT_TIMEOUT_MS: '45000',
+      TX_POLL_INTERVAL_MS: '250',
+      TX_MAX_CONCURRENT_WAITS: '60',
+      TX_RETRY_AFTER_SECONDS: '12',
+    });
+    const relay = new Relay({ rpcClient: notFoundRpc() });
+    expect(relay.waitTimeoutMs).toBe(45_000);
+    expect(relay.pollIntervalMs).toBe(250);
+    expect(relay.maxConcurrentWaits).toBe(60);
+    expect(relay.retryAfterSeconds).toBe(12);
+  });
+
+  it('lets explicit constructor options override the environment', () => {
+    const Relay = loadTxRelayWithEnv({
+      TX_WAIT_TIMEOUT_MS: '45000',
+      TX_POLL_INTERVAL_MS: '250',
+      TX_MAX_CONCURRENT_WAITS: '60',
+      TX_RETRY_AFTER_SECONDS: '12',
+    });
+    const relay = new Relay({
+      rpcClient: notFoundRpc(),
+      waitTimeoutMs: 3_000,
+      pollIntervalMs: 500,
+      maxConcurrentWaits: 2,
+      retryAfterSeconds: 9,
+    });
+    expect(relay.waitTimeoutMs).toBe(3_000);
+    expect(relay.pollIntervalMs).toBe(500);
+    expect(relay.maxConcurrentWaits).toBe(2);
+    expect(relay.retryAfterSeconds).toBe(9);
+  });
+
+  it.each(TX_LIMIT_ENV_VARS)('fails fast when %s is not a positive integer', (name) => {
+    for (const raw of ['abc', '12.5', '-5', '0', '   ']) {
+      expect(() => loadTxRelayWithEnv({ [name]: raw })).toThrow(`Invalid ${name}: "${raw}"`);
+    }
+  });
+
+  it.each(TX_LIMIT_ENV_VARS)('treats an empty %s as unset', (name) => {
+    const Relay = loadTxRelayWithEnv({ [name]: '' });
+    const relay = new Relay({ rpcClient: notFoundRpc() });
+    expect(relay.waitTimeoutMs).toBe(20_000);
+    expect(relay.pollIntervalMs).toBe(1_000);
+    expect(relay.maxConcurrentWaits).toBe(25);
+    expect(relay.retryAfterSeconds).toBe(5);
+  });
+
+  it('rejects a poll interval larger than the wait timeout from the environment', () => {
+    const Relay = loadTxRelayWithEnv({ TX_WAIT_TIMEOUT_MS: '1000', TX_POLL_INTERVAL_MS: '2000' });
+    expect(() => new Relay({ rpcClient: notFoundRpc() })).toThrow(
+      'Invalid TxRelay poll interval 2000ms: it must not exceed the wait timeout 1000ms',
+    );
+  });
+
+  it('rejects a poll interval larger than the wait timeout passed to the constructor', () => {
+    expect(() => new TxRelay({ rpcClient: notFoundRpc(), waitTimeoutMs: 1_000, pollIntervalMs: 2_000 })).toThrow(
+      /must not exceed the wait timeout/,
+    );
+    // Equal values are still a useful single-poll configuration.
+    expect(() => new TxRelay({ rpcClient: notFoundRpc(), waitTimeoutMs: 2_000, pollIntervalMs: 2_000 })).not.toThrow();
+  });
+
+  it.each(['0', '-1', '1.5', Number.NaN])(
+    'rejects the invalid relay limit %s',
+    (raw) => {
+      const value = Number(raw);
+      expect(() => new TxRelay({ rpcClient: notFoundRpc(), waitTimeoutMs: value })).toThrow(
+        'Invalid TxRelay waitTimeoutMs',
+      );
+      expect(() => new TxRelay({ rpcClient: notFoundRpc(), pollIntervalMs: value })).toThrow(
+        'Invalid TxRelay pollIntervalMs',
+      );
+      expect(() => new TxRelay({ rpcClient: notFoundRpc(), maxConcurrentWaits: value })).toThrow(
+        'Invalid TxRelay maxConcurrentWaits',
+      );
+      expect(() => new TxRelay({ rpcClient: notFoundRpc(), retryAfterSeconds: value })).toThrow(
+        'Invalid TxRelay retryAfterSeconds',
+      );
+    },
+  );
+
+  it('long-polls for TX_WAIT_TIMEOUT_MS at TX_POLL_INTERVAL_MS cadence', async () => {
+    jest.useFakeTimers();
+    const Relay = loadTxRelayWithEnv({ TX_WAIT_TIMEOUT_MS: '5000', TX_POLL_INTERVAL_MS: '1000' });
+    const mockRpc = notFoundRpc();
+    const relay = new Relay({ rpcClient: mockRpc });
+
+    const pending = relay.getStatusWithWait('a'.repeat(64), () => false);
+    await jest.advanceTimersByTimeAsync(5_000);
+    const result = await pending;
+
+    expect(result.status).toBe('PENDING');
+    // Initial read plus one poll per second for 5s.
+    expect(mockRpc.getTransaction).toHaveBeenCalledTimes(6);
+  });
+
+  it('stops accepting waits once TX_MAX_CONCURRENT_WAITS is reached', async () => {
+    const Relay = loadTxRelayWithEnv({ TX_MAX_CONCURRENT_WAITS: '1' });
+    const mockRpc = notFoundRpc();
+    const relay = new Relay({ rpcClient: mockRpc, waitTimeoutMs: 400, pollIntervalMs: 50 });
+
+    const first = relay.getStatusWithWait('a'.repeat(64), () => false);
+    // The first wait is in flight as soon as it has polled once.
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(relay.getStatusWithWait('b'.repeat(64), () => false)).rejects.toMatchObject({
+      status: 503,
+      code: 'too_many_waits',
+    });
+
+    const result = await first;
+    expect(result.status).toBe('PENDING');
+    // A finished wait frees the slot again.
+    await expect(relay.getStatusWithWait('c'.repeat(64), () => false)).resolves.toMatchObject({
+      status: 'PENDING',
+    });
+  });
+
+  it('serves TX_RETRY_AFTER_SECONDS through HTTP for a relay built by createApp', async () => {
+    const saved = {
+      txRetryAfterSeconds: config.txRetryAfterSeconds,
+      txWaitTimeoutMs: config.txWaitTimeoutMs,
+      txPollIntervalMs: config.txPollIntervalMs,
+      txMaxConcurrentWaits: config.txMaxConcurrentWaits,
+    };
+    Object.assign(config, {
+      txRetryAfterSeconds: 13,
+      txWaitTimeoutMs: 20_000,
+      txPollIntervalMs: 1_000,
+      txMaxConcurrentWaits: 25,
+    });
+    try {
+      const mockRpc: RpcClient = {
+        sendTransaction: jest.fn(),
+        getTransaction: jest.fn().mockRejectedValue(new Error('connect ECONNREFUSED 203.0.113.9:443')),
+      };
+      const relay = new TxRelay({ rpcClient: mockRpc });
+      expect(relay.retryAfterSeconds).toBe(13);
+      const app = createApp(new EscrowStore(), relay);
+
+      const res = await request(app).get(`/api/v1/tx/${'f'.repeat(64)}`).expect(503);
+      expect(res.headers['retry-after']).toBe('13');
+      expect(res.body.error).toBe('chain_unavailable');
+    } finally {
+      Object.assign(config, saved);
+    }
   });
 });

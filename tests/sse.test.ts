@@ -1,3 +1,4 @@
+import { issueWalletToken } from '../src/auth/jwt';
 import http, { IncomingMessage } from 'http';
 import request from 'supertest';
 import { createApp } from '../src/app';
@@ -43,7 +44,7 @@ describe('contract SSE stream', () => {
     const store = new EscrowStore();
     const contract = createContract(store);
     const other = createContract(store);
-    const app = createApp(store);
+    const app = createApp({ store });
     const { server, port } = await listen(app);
     const stream = await connect(port, `/api/v1/contracts/${contract.id}/stream`);
     expect(stream.headers['content-type']).toContain('text/event-stream');
@@ -64,7 +65,7 @@ describe('contract SSE stream', () => {
     const contract = createContract(store);
     const createdEvent = store.events.replayAfter('')[0];
     store.deposit(contract.id, 100);
-    const app = createApp(store);
+    const app = createApp({ store });
     const { server, port } = await listen(app);
     const stream = await connect(port, `/api/v1/contracts/${contract.id}/stream`, createdEvent.eventId);
     const text = await waitForText(stream, 'event: contract.funded');
@@ -76,7 +77,7 @@ describe('contract SSE stream', () => {
   it('does not expose dispute reasons in stream payloads', async () => {
     const store = new EscrowStore();
     const contract = createContract(store);
-    const app = createApp(store);
+    const app = createApp({ store });
     const { server, port } = await listen(app);
     const stream = await connect(port, `/api/v1/contracts/${contract.id}/stream`);
     const received = waitForText(stream, 'event: dispute.raised');
@@ -94,7 +95,7 @@ describe('contract SSE stream', () => {
     process.env.SSE_MAX_CONNECTIONS = '1';
     const store = new EscrowStore();
     const contract = createContract(store);
-    const app = createApp(store);
+    const app = createApp({ store });
     const { server, port } = await listen(app);
     const first = await connect(port, `/api/v1/contracts/${contract.id}/stream`);
     first.on('data', () => undefined);
@@ -105,5 +106,60 @@ describe('contract SSE stream', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (previousLimit === undefined) delete process.env.SSE_MAX_CONNECTIONS;
     else process.env.SSE_MAX_CONNECTIONS = previousLimit;
+  });
+});
+
+describe('party SSE stream', () => {
+  it('rejects missing credentials and another wallet', async () => {
+    const authSecret = 's'.repeat(32);
+    const app = createApp({ store: new EscrowStore(), authSecret, authRequired: true });
+    const { token } = issueWalletToken('GB', authSecret);
+    const path = '/api/v1/parties/GA/stream';
+    await request(app).get(path).expect(401);
+    await request(app).get(path).set('Authorization', `Bearer ${token}`).expect(403);
+  });
+
+  it('filters replay and live events by both roles and strips dispute reasons', async () => {
+    const store = new EscrowStore();
+    const app = createApp({ store, authRequired: false });
+    const { server, port } = await listen(app);
+    const first = store.create({ client: 'GA', freelancer: 'GB', milestones: [100] });
+    const cursor = store.events.emit('contract.updated', { contract: first, marker: 'before-cursor' });
+    store.create({ client: 'GC', freelancer: 'GD', milestones: [100] });
+    const dispute = { reason: 'private details' };
+    store.events.emit('dispute.raised', { contract: { ...first, dispute }, dispute });
+    const stream = await connect(port, '/api/v1/parties/GA/stream', cursor.eventId);
+    try {
+      const received = waitForText(stream, '"GE"');
+      store.create({ client: 'GE', freelancer: 'GA', milestones: [100] });
+      const body = await received;
+      expect(body).toContain('event: dispute.raised');
+      expect(body).not.toMatch(/before-cursor|private details|"GC"/);
+    } finally {
+      stream.destroy();
+      app.locals.closeSseStreams();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('limits each wallet independently', async () => {
+    const previous = process.env.SSE_MAX_CONNECTIONS_PER_ADDRESS;
+    process.env.SSE_MAX_CONNECTIONS_PER_ADDRESS = '1';
+    const app = createApp({ store: new EscrowStore(), authRequired: false });
+    if (previous === undefined) delete process.env.SSE_MAX_CONNECTIONS_PER_ADDRESS;
+    else process.env.SSE_MAX_CONNECTIONS_PER_ADDRESS = previous;
+    const { server, port } = await listen(app);
+    const path = '/api/v1/parties/GA/stream';
+    const first = await connect(port, path);
+    try {
+      await request(app).get(path).expect(503);
+      const other = await connect(port, '/api/v1/parties/GB/stream');
+      expect(other.statusCode).toBe(200);
+      other.destroy();
+    } finally {
+      first.destroy();
+      app.locals.closeSseStreams();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

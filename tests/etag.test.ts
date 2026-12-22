@@ -3,7 +3,7 @@ import { createApp } from '../src/app';
 import { EscrowStore } from '../src/store';
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   describe('ETag and optimistic concurrency', () => {
     it('serves ETag and Cache-Control: no-cache, supports If-None-Match 304, and bumps after mutation', async () => {
@@ -113,7 +113,7 @@ describe('TalentTrust API', () => {
 
     it('list ETag supports 304, changes when any listed contract changes, and changes when filter changes', async () => {
       const listStore = new EscrowStore();
-      const testApp = createApp(listStore);
+      const testApp = createApp({ store: listStore });
 
       const c1 = await request(testApp)
         .post('/api/v1/contracts')
@@ -151,7 +151,7 @@ describe('TalentTrust API', () => {
       const originalEnv = process.env.REQUIRE_IF_MATCH;
       try {
         process.env.REQUIRE_IF_MATCH = 'true';
-        const requireApp = createApp(new EscrowStore());
+        const requireApp = createApp({ store: new EscrowStore() });
 
         const created = await request(requireApp)
           .post('/api/v1/contracts')
