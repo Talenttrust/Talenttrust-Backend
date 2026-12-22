@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { EscrowStore } from '../src/store';
+import { WebhookManager, verifyWebhookSignature } from '../src/webhooks';
 import {
   SNAPSHOT_SCHEMA_VERSION,
   DEFAULT_SNAPSHOT_INTERVAL_MS,
@@ -274,5 +275,318 @@ describe('store snapshot persistence', () => {
     expect(() => parseSnapshotIntervalMs('0')).toThrow(/Invalid STORE_SNAPSHOT_INTERVAL_MS/);
     expect(() => parseSnapshotIntervalMs('-5')).toThrow(/Invalid STORE_SNAPSHOT_INTERVAL_MS/);
     expect(() => parseSnapshotIntervalMs('abc')).toThrow(/Invalid STORE_SNAPSHOT_INTERVAL_MS/);
+  });
+
+  test('round-trips webhook subscriptions, secrets, grace secrets, and pending deliveries and processes them with processDue', async () => {
+    const filePath = path.join(tmpDir, 'webhooks-snapshot.json');
+    const sourceStore = new EscrowStore();
+    let initialCalls = 0;
+    const failingClient = jest.fn(async () => {
+      initialCalls += 1;
+      return { statusCode: 500 };
+    });
+    const sourceWebhooks = new WebhookManager(sourceStore.events, {
+      httpClient: failingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    const created = await sourceWebhooks.create({
+      url: 'http://localhost:12345/hook',
+      events: ['contract.created'],
+      filter: { parties: [CLIENT_A] },
+    });
+    const rotated = sourceWebhooks.rotateSecret(created.subscription.id, 3600);
+
+    // Emit an event that fails on attempt 1 and is queued for retry
+    sourceStore.create({
+      title: 'Webhook Snapshot Contract',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 1000 }],
+    });
+
+    // Wait for the initial failing attempt to be recorded
+    const started = Date.now();
+    while (initialCalls < 1) {
+      if (Date.now() - started > 1000) throw new Error('timed out waiting for initial webhook attempt');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const beforeHistory = sourceWebhooks.history(created.subscription.id);
+    expect(beforeHistory).toHaveLength(1);
+    expect(beforeHistory[0].status).toBe('pending');
+    expect(beforeHistory[0].nextAttemptAt).toBeTruthy();
+
+    writeSnapshotAtomic(filePath, sourceStore, sourceWebhooks);
+
+    // Restore into a fresh store + WebhookManager
+    const restoredStore = new EscrowStore();
+    const delivered: Array<{ body: string; headers: Record<string, string> }> = [];
+    const succeedingClient = jest.fn(async (_url, body: string, headers: Record<string, string>) => {
+      delivered.push({ body, headers });
+      return { statusCode: 200 };
+    });
+    const restoredWebhooks = new WebhookManager(restoredStore.events, {
+      httpClient: succeedingClient,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+    });
+
+    expect(loadSnapshotFile(filePath, restoredStore, restoredWebhooks)).toBe(true);
+
+    // Subscriptions and grace secret metadata survived
+    expect(restoredWebhooks.list()).toEqual(sourceWebhooks.list());
+    const exportedRestored = restoredWebhooks.exportState();
+    expect(exportedRestored.subscriptions[0].secret).toBe(rotated.secret);
+    expect(exportedRestored.subscriptions[0].previousSecret).toBe(created.secret);
+    expect(exportedRestored.pendingDeliveries).toHaveLength(1);
+
+    // Next processDue delivers the restored pending delivery with valid signatures for both current and grace secrets
+    const futureNow = new Date(beforeHistory[0].nextAttemptAt!).getTime() + 1000;
+    const result = await restoredWebhooks.processDue(futureNow);
+    expect(result).toEqual({ processed: 1, succeeded: 1, failed: 0 });
+    expect(delivered).toHaveLength(1);
+    expect(verifyWebhookSignature(rotated.secret, delivered[0].headers, delivered[0].body)).toBe(true);
+    expect(verifyWebhookSignature(created.secret, delivered[0].headers, delivered[0].body)).toBe(true);
+    expect(restoredWebhooks.history(created.subscription.id)[0]).toMatchObject({
+      status: 'success',
+      attempts: 2,
+      nextAttemptAt: null,
+    });
+  });
+
+  test('still loads schema version 1 snapshots with no webhooks section', () => {
+    const source = buildPopulatedStore();
+    const v2Snapshot = serializeStore(source);
+    const { webhooks: _omitted, ...v1Base } = v2Snapshot;
+    const v1Snapshot = { ...v1Base, schemaVersion: 1 };
+
+    const restoredStore = new EscrowStore();
+    const restoredWebhooks = new WebhookManager(restoredStore.events);
+    restoreStore(restoredStore, v1Snapshot, restoredWebhooks);
+
+    expect(restoredStore.list()).toEqual(source.list());
+    expect(restoredWebhooks.list()).toEqual([]);
+    expect(restoredWebhooks.exportState()).toEqual({ subscriptions: [], pendingDeliveries: [] });
+  });
+
+  test('writes snapshot file with mode 0600', () => {
+    const filePath = path.join(tmpDir, 'secret-snapshot.json');
+    const source = buildPopulatedStore();
+    const writeSpy = jest.spyOn(fs, 'writeFileSync');
+
+    try {
+      writeSnapshotAtomic(filePath, source);
+      expect(writeSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.objectContaining({ mode: 0o600 }),
+      );
+      if (process.platform !== 'win32') {
+        const mode = fs.statSync(filePath).mode & 0o777;
+        expect(mode).toBe(0o600);
+      }
+    } finally {
+      writeSpy.mockRestore();
+    }
+  });
+
+  test('rejects corrupt webhook sections with clear errors', () => {
+    const source = buildPopulatedStore();
+    const base = serializeStore(source);
+    const target = new EscrowStore();
+    const webhooks = new WebhookManager(target.events);
+
+    // Missing webhooks in v2
+    const { webhooks: _missing, ...noWebhooks } = base;
+    expect(() => restoreStore(target, noWebhooks, webhooks)).toThrow(/Corrupt snapshot: "webhooks" must be an object/);
+
+    // Invalid subscriptions array
+    expect(() => restoreStore(target, { ...base, webhooks: { subscriptions: 'bad', pendingDeliveries: [] } }, webhooks))
+      .toThrow(/Corrupt snapshot: "webhooks\.subscriptions" must be an array/);
+
+    // Missing secret on subscription
+    expect(() =>
+      restoreStore(
+        target,
+        {
+          ...base,
+          webhooks: {
+            subscriptions: [
+              {
+                id: 'sub-1',
+                url: 'https://example.com/hook',
+                events: ['*'],
+                active: true,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+            pendingDeliveries: [],
+          },
+        },
+        webhooks,
+      ),
+    ).toThrow(/Corrupt snapshot: "webhooks\.subscriptions\[0\]\.secret" must be a non-empty string/);
+
+    // Non-pending delivery status
+    expect(() =>
+      restoreStore(
+        target,
+        {
+          ...base,
+          webhooks: {
+            subscriptions: [],
+            pendingDeliveries: [
+              {
+                id: 'del-1',
+                subscriptionId: 'sub-1',
+                eventId: 'evt-1',
+                eventType: 'contract.created',
+                status: 'success',
+                attempts: 1,
+                nextAttemptAt: null,
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+                url: 'https://example.com/hook',
+                secret: 'whsec_test',
+                payload: '{}',
+              },
+            ],
+          },
+        },
+        webhooks,
+      ),
+    ).toThrow(/Corrupt snapshot: "webhooks\.pendingDeliveries\[0\]\.status" must be "pending"/);
+
+    // Invalid JSON payload in pending delivery
+    expect(() =>
+      restoreStore(
+        target,
+        {
+          ...base,
+          webhooks: {
+            subscriptions: [],
+            pendingDeliveries: [
+              {
+                id: 'del-1',
+                subscriptionId: 'sub-1',
+                eventId: 'evt-1',
+                eventType: 'contract.created',
+                status: 'pending',
+                attempts: 1,
+                nextAttemptAt: '2026-01-01T00:01:00.000Z',
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+                url: 'https://example.com/hook',
+                secret: 'whsec_test',
+                payload: '{not-json',
+              },
+            ],
+          },
+        },
+        webhooks,
+      ),
+    ).toThrow(/Corrupt snapshot: "webhooks\.pendingDeliveries\[0\]\.payload" must be valid JSON/);
+  });
+});
+
+describe('restoreStore snapshot validation', () => {
+  function baseSnapshot() {
+    const store = new EscrowStore();
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  function snapshotWithOneContract() {
+    const store = new EscrowStore();
+    store.create({
+      title: 'Validation test',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 1000 }],
+    });
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  function snapshotWithOneTemplate() {
+    const store = new EscrowStore();
+    store.createTemplate({
+      owner: CLIENT_A,
+      name: 'T1',
+      mode: 'fixed',
+      milestones: [{ title: 'M1', amount: 500 }],
+    });
+    return JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+  }
+
+  it('rejects an unknown contract status with a Corrupt snapshot error', () => {
+    const snap = snapshotWithOneContract();
+    (snap.contracts[0] as unknown as Record<string, unknown>).status = 'Pending';
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*status/i);
+  });
+
+  it('rejects an unknown template mode with a Corrupt snapshot error', () => {
+    const snap = snapshotWithOneTemplate();
+    (snap.templates[0] as unknown as Record<string, unknown>).mode = 'hybrid';
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*mode/i);
+  });
+
+  it('rejects a snapshot where counters.nextId is not greater than every contract id', () => {
+    const snap = snapshotWithOneContract();
+    // contract id is 1; nextId must be > 1, so set it equal to trigger the error
+    snap.counters.nextId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextId/i);
+  });
+
+  it('rejects a snapshot where counters.nextReviewId is not greater than every review id', () => {
+    // Build a snapshot that has a review
+    const store = new EscrowStore();
+    const c = store.create({
+      title: 'R',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 1000 }],
+    });
+    store.deposit(c.id, 1000);
+    store.release(c.id, 0);
+    store.createReview(c.id, { reviewer: CLIENT_A, rating: 5 });
+    const snap = JSON.parse(JSON.stringify(serializeStore(store))) as ReturnType<typeof serializeStore>;
+    // review id is 1; set nextReviewId equal to 1 to trigger the error
+    snap.counters.nextReviewId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextReviewId/i);
+  });
+
+  it('rejects a snapshot where counters.nextTemplateId is not greater than every template id', () => {
+    const snap = snapshotWithOneTemplate();
+    // template id is 1; nextTemplateId must be > 1
+    snap.counters.nextTemplateId = 1;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*counters\.nextTemplateId/i);
+  });
+
+  it('rejects a snapshot with duplicate contract ids', () => {
+    const snap = snapshotWithOneContract();
+    // duplicate the single contract to create a collision
+    snap.contracts.push({ ...snap.contracts[0] });
+    snap.counters.nextId = 10; // ensure counter is valid
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*duplicate contract id/i);
+  });
+
+  it('rejects a snapshot with duplicate template ids', () => {
+    const snap = snapshotWithOneTemplate();
+    snap.templates.push({ ...snap.templates[0] });
+    snap.counters.nextTemplateId = 10;
+    expect(() => restoreStore(new EscrowStore(), snap)).toThrow(/Corrupt snapshot:.*duplicate template id/i);
+  });
+
+  it('a snapshot produced by serializeStore still round-trips successfully', () => {
+    const source = buildPopulatedStore();
+    const snap = JSON.parse(JSON.stringify(serializeStore(source)));
+    const restored = new EscrowStore();
+    expect(() => restoreStore(restored, snap)).not.toThrow();
+    expect(restored.list()).toEqual(source.list());
+    expect(restored.audit.verify().valid).toBe(true);
   });
 });

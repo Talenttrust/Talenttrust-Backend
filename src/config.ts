@@ -1,5 +1,7 @@
 const DEFAULT_BODY_LIMIT = '100kb';
 
+import { StrKey } from '@stellar/stellar-sdk';
+
 function resolveBodyLimit(raw: string | undefined): string {
   const value = (raw ?? '').trim() || DEFAULT_BODY_LIMIT;
   // A bare integer means bytes; decimals need a unit. This matches how the `bytes` package parses limits.
@@ -70,13 +72,25 @@ export const config = {
       return process.env.STELLAR_NETWORK_PASSPHRASE;
     }
     const net = (process.env.STELLAR_NETWORK || 'testnet').toLowerCase();
-    return NETWORK_PASSPHRASES[net] || NETWORK_PASSPHRASES.testnet;
+    if (!NETWORK_PASSPHRASES[net]) {
+      const validNames = Object.keys(NETWORK_PASSPHRASES).sort().join(', ');
+      throw new Error(
+        `Invalid STELLAR_NETWORK: "${net}". Must be one of: ${validNames}. Set STELLAR_NETWORK_PASSPHRASE to use a custom passphrase.`,
+      );
+    }
+    return NETWORK_PASSPHRASES[net];
   },
   set networkPassphrase(value: string) {
     process.env.STELLAR_NETWORK_PASSPHRASE = value;
   },
   contractId:
-    process.env.ESCROW_CONTRACT_ID || 'CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W',
+    (() => {
+      const raw = process.env.ESCROW_CONTRACT_ID || 'CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W';
+      if (StrKey.isValidContract(raw)) return raw;
+      throw new Error(
+        `Invalid ESCROW_CONTRACT_ID: "${raw}". Must be a valid Stellar contract ID (starts with CC).`,
+      );
+    })(),
   rpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',
   txTimeoutSeconds: envInt('TX_TIMEOUT_SECONDS', { default: 300 }),
   frontendUrl: process.env.FRONTEND_URL || 'https://talenttrust-frontend.vercel.app',
@@ -111,6 +125,14 @@ export const config = {
   healthCacheMs: envInt('HEALTH_CACHE_MS', { default: 10000 }),
   /** Max relayed transactions remembered for GET /api/v1/tx. */
   txCacheMax: envInt('TX_CACHE_MAX', { default: 200 }),
+  /** Long-poll ceiling for GET /api/v1/tx/:hash?wait=true (ms). */
+  txWaitTimeoutMs: envInt('TX_WAIT_TIMEOUT_MS', { default: 20_000 }),
+  /** Interval between RPC status polls during a long-poll wait (ms). */
+  txPollIntervalMs: envInt('TX_POLL_INTERVAL_MS', { default: 1_000 }),
+  /** Maximum number of concurrent long-poll wait requests. */
+  txMaxConcurrentWaits: envInt('TX_MAX_CONCURRENT_WAITS', { default: 25 }),
+  /** Retry-After seconds advertised on TRY_AGAIN_LATER / chain-unavailable responses. */
+  txRetryAfterSeconds: envInt('TX_RETRY_AFTER_SECONDS', { default: 5 }),
   /** Maximum audit entries retained in memory before oldest entries are evicted. */
   auditMaxEntries: envInt('AUDIT_MAX_ENTRIES', { default: 100_000 }),
 };
