@@ -13,6 +13,7 @@ import { parseNonNegativeInt } from '../src/config';
 import { EscrowStore } from '../src/store';
 import { ChainReader, ChainReaderResult, ChainUnavailableError, OnChainEscrow } from '../src/chain';
 import { createRegistry } from '../src/metrics';
+import cursorExpiredFixture from './fixtures/get-events-cursor-expired.json';
 
 class FakeServer {
   private events: Array<{
@@ -62,13 +63,13 @@ class FakeServer {
   }
 }
 
-function populateEvents(server: FakeServer, count: number) {
+function populateEvents(server: FakeServer, count: number, start = 0) {
   const symbol = xdr.ScVal.scvSymbol('created');
   const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
   const address = xdr.ScVal.scvString('GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
   const amount = nativeToScVal(100n, { type: 'u128' });
 
-  for (let i = 0; i < count; i++) {
+  for (let i = start; i < start + count; i++) {
     server.addEvent({
       id: `event-${i}`,
       ledger: 100 + i,
@@ -593,6 +594,84 @@ describe('EventIndexer', () => {
           `Invalid INDEXER_START_LEDGER: "${val}". Must be a non-negative integer.`,
         );
       }
+    });
+  });
+
+  describe('cursor recovery', () => {
+    it('fixture describes the RPC out-of-range cursor error', () => {
+      expect(cursorExpiredFixture.error.code).toBe(-32602);
+      expect(cursorExpiredFixture.error.message).toMatch(/cursor/i);
+      expect(cursorExpiredFixture.error.message).toMatch(/retention|expired|too old|out of range/i);
+    });
+
+    it('clears an expired cursor, restarts from startLedger, and keeps deduplicating events', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      populateEvents(fakeServer, 3);
+      await indexer.runOnce();
+      expect(store.getEventsStored()).toBe(3);
+
+      // Event already indexed plus one new event after recovery.
+      populateEvents(fakeServer, 1, 3);
+      fakeServer.setLatestLedger(20000);
+
+      const calls: any[] = [];
+      const originalGetEvents = fakeServer.getEvents.bind(fakeServer);
+      let rejectCursorOnce = true;
+      fakeServer.getEvents = async (opts: any) => {
+        calls.push(opts);
+        if (opts.cursor === 'stale-cursor' && rejectCursorOnce) {
+          rejectCursorOnce = false;
+          throw Object.assign(new Error(cursorExpiredFixture.error.message), {
+            code: cursorExpiredFixture.error.code,
+          });
+        }
+        return originalGetEvents(opts);
+      };
+
+      store.setCursor('stale-cursor');
+      const result = await indexer.runOnce();
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0].cursor).toBe('stale-cursor');
+      expect(calls[0].startLedger).toBeUndefined();
+      expect(calls[1].cursor).toBeUndefined();
+      expect(calls[1].startLedger).toBe(20000 - 17280);
+
+      expect(result.processed).toBe(4);
+      expect(store.getCursor()).toBe('cursor-4');
+      expect(store.getEventsStored()).toBe(4);
+      const ids = store.query({ limit: 10 }).data.map((e) => e.id);
+      expect(new Set(ids).size).toBe(4);
+      expect(ids).toContain('event-3');
+
+      const state = indexer.getState();
+      expect(state.gapDetected).toBe(true);
+      expect(state.lastError).toBeNull();
+      expect(state.cursor).toBe('cursor-4');
+    });
+
+    it('leaves the cursor alone on network and 5xx errors', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      store.setCursor('cursor-0');
+      fakeServer.getEvents = async () => {
+        throw Object.assign(new Error('RPC 503 Service Unavailable'), { code: -32000 });
+      };
+
+      await expect(indexer.runOnce()).rejects.toThrow('RPC 503 Service Unavailable');
+      expect(store.getCursor()).toBe('cursor-0');
+
+      const state = indexer.getState();
+      expect(state.cursor).toBe('cursor-0');
+      expect(state.gapDetected).toBe(false);
+      expect(state.lastError).toBe('RPC 503 Service Unavailable');
     });
   });
 });
