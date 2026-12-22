@@ -11,6 +11,9 @@
     "lint": "tsc -p tsconfig.json --noEmit",
     "openapi:export": "ts-node scripts/export-openapi.ts",
     "test": "jest",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "typecheck": "tsc -p tsconfig.build.json --noEmit",
     "apikey:new": "ts-node scripts/new-api-key.ts"
   },
   "engines": {

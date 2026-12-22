@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { config, explorerUrl } from './config';
+import { WEBHOOK_EVENT_TYPES } from './events';
 import { ALLOWED_FIELDS } from './utils/project';
 import { z } from 'zod';
 import {
@@ -7,15 +8,19 @@ import {
   CancelBody,
   CREATE_CONTRACT_RULES,
   CreateContractBody,
+  CreateReviewBody,
   CreateTemplateBody,
   DeleteTemplateBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   MilestoneIndexParam,
-  Milestones,
   RateBody,
+  ReputationAddressParam,
   ResolveBody,
   TEMPLATE_RULES,
   TemplateOwnerQuery,
@@ -128,13 +133,9 @@ const errorResponses = {
 
 const [idParam] = zodParameters(IdParam, 'path', { id: { description: 'Contract ID (positive integer)' } });
 const [indexParam] = zodParameters(MilestoneIndexParam, 'path', { index: { description: 'Milestone index (0-19)' } });
-const addressParam = {
-  name: 'address',
-  in: 'path',
-  required: true,
-  schema: { type: 'string', minLength: 1 },
-  description: 'Stellar address',
-};
+const [addressParam] = zodParameters(ReputationAddressParam, 'path', {
+  address: { description: 'Stellar G... ed25519 public key' },
+});
 const contractRef = { $ref: '#/components/schemas/EscrowContract' };
 const reviewRef = { $ref: '#/components/schemas/Review' };
 const errorRef = { $ref: '#/components/schemas/ErrorResponse' };
@@ -167,8 +168,8 @@ export const listQueryDocs: Record<string, ParamDoc> = {
   party: { description: 'Client or freelancer address' },
   role: { description: 'Restricts `party` to the given role; requires `party`', schema: { enum: ['client', 'freelancer'] } },
   token: { description: 'Exact token match' },
-  createdAfter: { description: 'ISO-8601 lower bound on createdAt', schema: { format: 'date-time' } },
-  createdBefore: { description: 'ISO-8601 upper bound on createdAt', schema: { format: 'date-time' } },
+  createdAfter: { description: 'ISO-8601 date or date-time lower bound on createdAt; normalized to UTC', schema: { anyOf: [{ format: 'date' }, { format: 'date-time' }] } },
+  createdBefore: { description: 'ISO-8601 date or date-time upper bound on createdAt; normalized to UTC', schema: { anyOf: [{ format: 'date' }, { format: 'date-time' }] } },
   limit: { description: 'Page size', schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
   cursor: { description: 'Opaque cursor returned in `page.nextCursor`' },
   sort: {
@@ -191,7 +192,6 @@ const fieldsError = {
 };
 
 const amountSchema = requestSchema(Amount);
-const milestonesSchema = requestSchema(Milestones);
 
 const spec = {
   openapi: '3.0.3',
@@ -209,7 +209,8 @@ const spec = {
       'parameter so clients can download only the fields they need.\n\n' +
       '**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. ' +
       'Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your ' +
-      'Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT. ' +
+      'Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT and an opaque refresh token. ' +
+      'Use `POST /api/v1/auth/refresh` to rotate the refresh token; reuse revokes that token family. ' +
       'Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`).',
   },
   servers: [{ url: '/' }],
@@ -310,6 +311,13 @@ const spec = {
             description: 'Maximum number of recent transactions to return (default 20)',
             schema: { type: 'integer', minimum: 1, maximum: config.txCacheMax, default: 20 },
           },
+          {
+            name: 'status',
+            in: 'query',
+            required: false,
+            description: 'Filter by transaction status',
+            schema: { type: 'string', enum: ['PENDING', 'SUCCESS', 'FAILED'] },
+          },
         ],
         responses: {
           200: {
@@ -323,7 +331,7 @@ const spec = {
             }),
           },
           400: {
-            description: 'Invalid limit parameter',
+            description: 'Invalid limit or status parameter',
             content: json({ $ref: '#/components/schemas/ErrorResponse' }),
           },
         },
@@ -379,7 +387,8 @@ const spec = {
       post: {
         tags: ['Webhooks'], summary: 'Create a signed webhook subscription',
         security: [{ webhookAdmin: [] }],
-        requestBody: { required: true, content: json({ type: 'object', required: ['url', 'events'], properties: { url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string' } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' } } }) },
+        requestBody: { required: true, content: json({ type: 'object', required: ['url', 'events'], properties: { url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string', enum: [...WEBHOOK_EVENT_TYPES, '*'] } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' } } }) },
+        requestBody: { required: true, content: json({ type: 'object', required: ['url', 'events'], properties: { url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string' } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' }, ordered: { type: 'boolean', default: false, description: 'Deliver events strictly in sequence order for this subscription' } } }) },
         responses: { 201: { description: 'Created; the secret is returned only once', content: json({ $ref: '#/components/schemas/WebhookSubscription' }) }, 400: { description: 'Invalid URL, event selection, or filter (invalid_filter)' }, 401: { description: 'Missing or invalid admin token' }, 404: { description: 'Webhooks are not configured' } },
       },
       get: { tags: ['Webhooks'], summary: 'List webhook subscriptions', security: [{ webhookAdmin: [] }], responses: { 200: { description: 'Subscriptions' }, 401: { description: 'Missing or invalid admin token' }, 404: { description: 'Webhooks are not configured' } } },
@@ -389,7 +398,8 @@ const spec = {
       patch: {
         tags: ['Webhooks'], summary: 'Update a webhook subscription', security: [{ webhookAdmin: [] }],
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
-        requestBody: { content: json({ type: 'object', properties: { filter: { allOf: [{ $ref: '#/components/schemas/WebhookSubscriptionFilter' }], nullable: true, description: 'Set the filter, or null to clear it' } } }) },
+        requestBody: { content: json({ type: 'object', properties: { active: { type: 'boolean', description: 'Set to true to re-enable and reset consecutive failure state' }, filter: { allOf: [{ $ref: '#/components/schemas/WebhookSubscriptionFilter' }], nullable: true, description: 'Set the filter, or null to clear it' } } }) },
+        requestBody: { content: json({ type: 'object', properties: { filter: { allOf: [{ $ref: '#/components/schemas/WebhookSubscriptionFilter' }], nullable: true, description: 'Set the filter, or null to clear it' }, ordered: { type: 'boolean', description: 'Enable or disable ordered FIFO delivery for this subscription' } } }) },
         responses: { 200: { description: 'Updated subscription' }, 400: { description: 'Invalid update, including invalid_filter' }, 401: { description: 'Unauthorized' }, 404: { description: 'Not found' } },
       },
       delete: { tags: ['Webhooks'], summary: 'Delete a webhook subscription', security: [{ webhookAdmin: [] }], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: { description: 'Deleted' }, 401: { description: 'Unauthorized' }, 404: { description: 'Not found' } } },
@@ -474,13 +484,38 @@ const spec = {
         summary: 'Create a milestone template (fixed amounts or percent of a budget)',
         description: rules({ matchMode: TEMPLATE_RULES.matchMode, percentSum: TEMPLATE_RULES.percentSum }),
         requestBody: { required: true, content: json({ $ref: '#/components/schemas/TemplateInput' }) },
-        responses: { 201: { description: 'Created', content: json({ $ref: '#/components/schemas/Template' }) }, 400: errorResponse('Invalid template') },
+        responses: {
+          201: { description: 'Created', content: json({ $ref: '#/components/schemas/Template' }) },
+          400: errorResponse('Invalid template'),
+          409: errorResponse('Owner has reached MAX_TEMPLATES_PER_OWNER (template_limit_reached)'),
+        },
       },
       get: {
         tags: ['Templates'],
         summary: 'List templates of an owner',
+        description:
+          'Returns a paginated list of templates (`data`) plus `page: { limit, nextCursor, hasMore }`. ' +
+          'Pass `page.nextCursor` back as `cursor` for the next page.',
         parameters: zodParameters(TemplateOwnerQuery, 'query'),
-        responses: { ...ok('Templates', { type: 'object', properties: { data: { type: 'array', items: { $ref: '#/components/schemas/Template' } } } }), 400: errorResponse('owner is required') },
+        responses: {
+          ...ok('Templates', {
+            type: 'object',
+            required: ['data', 'page'],
+            properties: {
+              data: { type: 'array', items: { $ref: '#/components/schemas/Template' } },
+              page: {
+                type: 'object',
+                required: ['limit', 'nextCursor', 'hasMore'],
+                properties: {
+                  limit: { type: 'integer' },
+                  nextCursor: { type: 'string', nullable: true },
+                  hasMore: { type: 'boolean' },
+                },
+              },
+            },
+          }),
+          400: errorResponse('Invalid owner, limit (invalid_limit) or cursor (invalid_cursor)'),
+        },
       },
     },
     '/api/v1/templates/{id}': {
@@ -587,6 +622,15 @@ const spec = {
       get: {
         tags: ['Audit'],
         summary: 'Verify the integrity of the hash-chained audit log',
+        parameters: [
+          {
+            name: 'full',
+            in: 'query',
+            schema: { type: 'boolean', default: false },
+            description:
+              'When true, forces a full rehash of all retained entries instead of incremental verification (subject to the stricter auth rate limit).',
+          },
+        ],
         responses: ok('Verification result', {
           type: 'object',
           properties: {
@@ -707,20 +751,27 @@ const spec = {
         tags: ['Cron'],
         summary: 'Process due webhook retries',
         description:
-          'Periodic sweep (Vercel cron) that processes due webhook retry attempts. ' +
+          'Periodic sweep (Vercel cron) that processes due webhook retry attempts bounded by batch size and time budget. ' +
           'Also accepts POST. Requires `Authorization: Bearer <CRON_SECRET>`; returns 404 when `CRON_SECRET` is not configured.',
-        parameters: [{ name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } }],
+        parameters: [
+          { name: 'Authorization', in: 'header', required: true, schema: { type: 'string' } },
+          { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 100 } },
+          { name: 'timeBudgetMs', in: 'query', required: false, schema: { type: 'integer', minimum: 1, default: 8000 } },
+        ],
         responses: {
           ...ok('Sweep result', {
             type: 'object',
-            required: ['processed', 'succeeded', 'failed', 'checkedAt'],
+            required: ['processed', 'succeeded', 'failed', 'remaining', 'timedOut', 'checkedAt'],
             properties: {
               processed: { type: 'integer' },
               succeeded: { type: 'integer' },
               failed: { type: 'integer' },
+              remaining: { type: 'integer' },
+              timedOut: { type: 'boolean' },
               checkedAt: { type: 'string', format: 'date-time' },
             },
           }),
+          400: errorResponse('Invalid query parameters'),
           401: errorResponse('Invalid or missing bearer secret (cron_unauthorized)'),
           404: errorResponse('Cron secret is not configured'),
         },
@@ -733,14 +784,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['client', 'fundingDeadline'],
-            properties: {
-              client: { type: 'string' },
-              fundingDeadline: { type: 'string', format: 'date-time', description: 'Later than the current deadline, at most 90 days from now' },
-            },
-          }),
+          content: json(requestSchema(ExtendDeadlineBody)),
         },
         responses: {
           ...ok('Deadline extended', contractRef),
@@ -799,14 +843,13 @@ const spec = {
     '/api/v1/auth/logout': {
       post: {
         tags: ['Auth'],
-        summary: 'Revoke the presented wallet token',
+        summary: 'Revoke the presented wallet token and its refresh family',
         description:
-          'Revokes the bearer token by its `jti` until it would have expired. Later requests with that token get ' +
-          '401 with `WWW-Authenticate: Bearer`; other tokens of the same wallet keep working. The revocation list ' +
-          'is held in memory per process.',
+          'Revokes the bearer token by its `jti` and its refresh-token family. All access and refresh tokens in that ' +
+          'family are rejected. Revocation state is held in memory per process and is not shared across replicas.',
         security: [{ bearerAuth: [] }],
         responses: {
-          204: { description: 'Token revoked' },
+          204: { description: 'Access token and refresh-token family revoked' },
           401: errorResponse('Missing, invalid, expired or already revoked token'),
         },
       },
@@ -817,12 +860,37 @@ const spec = {
         summary: 'Exchange a signed challenge for a bearer token',
         description:
           'Verifies the HMAC, challenge expiry, address match, and ed25519 signature. ' +
-          'Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.',
+          'Accepts a raw signature over the challenge UTF-8 bytes or a SEP-53 signed-message signature ' +
+          '(SHA-256("Stellar Signed Message:\\n" + challenge)). Supply `signatureScheme` to restrict verification ' +
+          'to one scheme; otherwise both are tried and the response reports the matched scheme. ' +
+          'Returns an HS256 access JWT and an opaque refresh token. Access lifetime is configured by ' +
+          '`WALLET_TOKEN_TTL_SECONDS` (default 3600 seconds); refresh lifetime is configured by ' +
+          '`WALLET_REFRESH_TTL_SECONDS` (default 604800 seconds). Refresh tokens are stored as hashes.',
         requestBody: { required: true, content: json({ $ref: '#/components/schemas/TokenRequest' }) },
         responses: {
-          ...ok('Token issued.', { $ref: '#/components/schemas/TokenResponse' }),
+          ...ok('Access and refresh tokens issued.', { $ref: '#/components/schemas/TokenResponse' }),
+          400: errorResponse('invalid_address / invalid_challenge / invalid_signature / invalid_signature_scheme.'),
           401: errorResponse('invalid_challenge / challenge_expired / challenge_replayed / invalid_signature.'),
           429: errorResponse('Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After'),
+          503: errorResponse('Refresh-token storage is at capacity (auth_unavailable).'),
+        },
+      },
+    },
+    '/api/v1/auth/refresh': {
+      post: {
+        tags: ['Auth'],
+        summary: 'Rotate a single-use refresh token',
+        description:
+          'Accepts an opaque refresh token and returns a new access/refresh pair. The supplied token is invalidated. ' +
+          'Reusing a consumed token revokes the whole family, including family-bound access JWTs. Refresh state is ' +
+          'per-process in memory; use a shared atomic store for multi-instance deployments. Responses are no-store.',
+        requestBody: { required: true, content: json({ $ref: '#/components/schemas/RefreshRequest' }) },
+        responses: {
+          ...ok('Rotated access and refresh tokens.', { $ref: '#/components/schemas/TokenResponse' }),
+          400: errorResponse('Missing refreshToken (invalid_refresh_token).'),
+          401: errorResponse('Invalid/expired refresh token or reuse detected; reuse revokes its family.'),
+          429: errorResponse('Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After'),
+          503: errorResponse('Refresh-token storage is at capacity (auth_unavailable).'),
         },
       },
     },
@@ -1048,6 +1116,8 @@ const spec = {
             lastError: { type: 'string', nullable: true },
             eventsStored: { type: 'integer' },
             lagLedgers: { type: 'integer' },
+            latestLedger: { type: 'integer', nullable: true },
+            lastIndexedLedger: { type: 'integer', nullable: true },
           },
         }),
       },
@@ -1056,6 +1126,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'CSV escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description:
           'Streams a RFC 4180 CSV file of all escrow contracts where the address is client or ' +
           'freelancer, filtered by creation date. Cells beginning with `=`, `+`, `-`, `@`, tab, ' +
@@ -1102,6 +1173,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
@@ -1109,6 +1182,7 @@ const spec = {
       get: {
         tags: ['Parties'],
         summary: 'JSON escrow activity statement for an address',
+        security: [{ bearerAuth: [] }, { apiKey: [] }],
         description: 'Same rows as the CSV endpoint, returned as JSON for programmatic use.',
         parameters: [
           { name: 'address', in: 'path', required: true, schema: { type: 'string' }, description: 'Stellar address' },
@@ -1141,6 +1215,8 @@ const spec = {
             description: 'Invalid date range or role parameter',
             content: json({ type: 'object', properties: { error: { type: 'string' }, message: { type: 'string' } } }),
           },
+          401: errorResponse('Missing or invalid wallet bearer token or API key (when auth is enforced)'),
+          403: errorResponse('Wallet token address does not match :address, or API key lacks admin:read'),
         },
       },
     },
@@ -1272,16 +1348,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['client'],
-            minProperties: 2,
-            properties: {
-              client: { type: 'string' },
-              title: { type: 'string' },
-              milestones: milestonesSchema,
-            },
-          }),
+          content: json(requestSchema(EditContractBody)),
         },
         responses: {
           ...ok('Updated contract', contractRef),
@@ -1310,6 +1377,25 @@ const spec = {
           403: errorResponse('Client does not own the contract'),
           404: errorResponse('Contract not found'),
           409: errorResponse('Contract is funded or no longer withdrawable'),
+        },
+      },
+    },
+    '/api/v1/parties/{address}/stream': {
+      get: {
+        tags: ['Contracts'],
+        summary: 'Stream escrow events for one wallet',
+        security: [{ bearerAuth: [] }],
+        description:
+          'Opens a Server-Sent Events stream for all existing and future contracts where the wallet is client or freelancer. When auth is enabled use a matching wallet token. A heartbeat is sent every 15 seconds. SSE_MAX_CONNECTIONS_PER_ADDRESS defaults to 5. Send `Last-Event-ID` to replay retained events; the per-process replay buffer holds up to 500 events.',
+        parameters: [
+          addressParam,
+          { name: 'Last-Event-ID', in: 'header', required: false, schema: { type: 'string' }, description: 'Resume after this event ID.' },
+        ],
+        responses: {
+          200: { description: 'SSE stream; each message has an event type, event ID, and public JSON data.', content: { 'text/event-stream': { schema: { type: 'string' } } } },
+          401: errorResponse('Missing or invalid wallet token'),
+          403: errorResponse('Token belongs to another wallet'),
+          503: errorResponse('SSE connection limit reached or server is draining'),
         },
       },
     },
@@ -1430,15 +1516,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['reviewer', 'rating'],
-            properties: {
-              reviewer: { type: 'string', description: 'Client or freelancer address of the contract' },
-              rating: { type: 'integer', minimum: 1, maximum: 5 },
-              comment: { type: 'string', maxLength: 1000, description: 'Trimmed; control characters rejected' },
-            },
-          }),
+          content: json(requestSchema(CreateReviewBody)),
         },
         responses: {
           201: { description: 'Created', content: json(reviewRef) },
@@ -1456,13 +1534,7 @@ const spec = {
         parameters: [idParam],
         requestBody: {
           required: true,
-          content: json({
-            type: 'object',
-            required: ['escrowId'],
-            properties: {
-              escrowId: { type: 'string', description: 'On-chain escrow identifier' },
-            },
-          }),
+          content: json(requestSchema(LinkEscrowBody)),
         },
         responses: {
           200: { description: 'Linked contract', content: json(contractRef) },
@@ -1899,8 +1971,11 @@ const spec = {
         },
       },
       WebhookSubscriptionFilter: { type: 'object', minProperties: 1, additionalProperties: false, properties: { parties: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', minLength: 1 } }, contractIds: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'integer', minimum: 1 } }, escrowId: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', minLength: 1 } } } },
-      WebhookSubscription: { type: 'object', required: ['id', 'url', 'events', 'active', 'createdAt', 'updatedAt'], properties: { id: { type: 'string' }, url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string' } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' }, active: { type: 'boolean', default: true }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' }, previousExpiresAt: { type: 'string', format: 'date-time' } } },
-      WebhookDelivery: { type: 'object', properties: { id: { type: 'string' }, subscriptionId: { type: 'string' }, eventId: { type: 'string' }, eventType: { type: 'string' }, status: { type: 'string' }, attempts: { type: 'integer' }, statusCode: { type: 'integer' }, lastError: { type: 'string' }, nextAttemptAt: { type: 'string', format: 'date-time', nullable: true }, redeliveryOf: { type: 'string', description: 'Original delivery id for manual redeliveries' }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' } } },
+      WebhookSubscription: { type: 'object', required: ['id', 'url', 'events', 'active', 'createdAt', 'updatedAt'], properties: { id: { type: 'string' }, url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string', enum: [...WEBHOOK_EVENT_TYPES, '*'] } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' }, active: { type: 'boolean', default: true }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' }, previousExpiresAt: { type: 'string', format: 'date-time' } } },
+      WebhookDelivery: { type: 'object', properties: { id: { type: 'string' }, subscriptionId: { type: 'string' }, eventId: { type: 'string' }, eventType: { type: 'string', enum: [...WEBHOOK_EVENT_TYPES] }, status: { type: 'string' }, attempts: { type: 'integer' }, statusCode: { type: 'integer' }, lastError: { type: 'string' }, nextAttemptAt: { type: 'string', format: 'date-time', nullable: true }, redeliveryOf: { type: 'string', description: 'Original delivery id for manual redeliveries' }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' } } },
+      WebhookSubscription: { type: 'object', required: ['id', 'url', 'events', 'active', 'consecutiveFailures', 'createdAt', 'updatedAt'], properties: { id: { type: 'string' }, url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string' } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' }, active: { type: 'boolean', default: true }, consecutiveFailures: { type: 'integer', minimum: 0, default: 0 }, disabledReason: { type: 'string', enum: ['consecutive_failures'] }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' }, previousExpiresAt: { type: 'string', format: 'date-time' } } },
+      WebhookSubscription: { type: 'object', required: ['id', 'url', 'events', 'ordered', 'active', 'createdAt', 'updatedAt'], properties: { id: { type: 'string' }, url: { type: 'string', format: 'uri' }, events: { type: 'array', items: { type: 'string' } }, filter: { $ref: '#/components/schemas/WebhookSubscriptionFilter' }, ordered: { type: 'boolean', default: false }, active: { type: 'boolean', default: true }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' }, previousExpiresAt: { type: 'string', format: 'date-time' } } },
+      WebhookDelivery: { type: 'object', properties: { id: { type: 'string' }, subscriptionId: { type: 'string' }, eventId: { type: 'string' }, eventType: { type: 'string' }, sequence: { type: 'integer', minimum: 1, description: 'Monotonically increasing per-subscription delivery sequence number' }, status: { type: 'string' }, attempts: { type: 'integer' }, statusCode: { type: 'integer' }, lastError: { type: 'string' }, nextAttemptAt: { type: 'string', format: 'date-time', nullable: true }, redeliveryOf: { type: 'string', description: 'Original delivery id for manual redeliveries' }, createdAt: { type: 'string', format: 'date-time' }, updatedAt: { type: 'string', format: 'date-time' } } },
       ChainEscrow: {
         type: 'object',
         required: ['id', 'client', 'freelancer', 'token', 'milestones', 'totalAmount', 'fundedAmount', 'releasedAmount', 'status', 'reputationIssued', 'source', 'latestLedger'],
@@ -1935,11 +2010,15 @@ const spec = {
       },
       RelayedTransaction: {
         type: 'object',
-        required: ['hash', 'function', 'submittedAt'],
+        required: ['hash', 'function', 'submittedAt', 'status', 'ledger', 'finalizedAt'],
         properties: {
           hash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
           function: { type: 'string' },
           submittedAt: { type: 'string', format: 'date-time' },
+          status: { type: 'string', enum: ['PENDING', 'SUCCESS', 'FAILED'] },
+          ledger: { type: 'integer', nullable: true },
+          finalizedAt: { type: 'string', format: 'date-time', nullable: true },
+          contractError: { $ref: '#/components/schemas/ContractError' },
         },
       },
       ContractError: {
@@ -2042,7 +2121,21 @@ const spec = {
               releasedAmountUnits: { type: 'string' },
             },
           },
-          details: { type: 'object' },
+          details: {
+            type: 'object',
+            description:
+              'Action-specific details. Only string, number and boolean values are exposed, plus ' +
+              '`changedFields` (an array of field names) for `edit` entries; other non-primitive ' +
+              'values (e.g. dispute reasons) are omitted.',
+            properties: {
+              changedFields: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Names of the contract fields changed by an `edit` entry (field names only, never values)',
+              },
+              revision: { type: 'integer', description: 'Contract revision produced by an `edit` entry' },
+            },
+          },
           prevHash: { type: 'string' },
           hash: { type: 'string' },
         },
@@ -2116,7 +2209,11 @@ const spec = {
         required: ['address', 'challenge', 'expiresAt'],
         properties: {
           address: { type: 'string' },
-          challenge: { type: 'string', description: 'Sign these exact UTF-8 bytes with the wallet key.' },
+          challenge: {
+            type: 'string',
+            description:
+              'Sign these exact UTF-8 bytes (raw scheme) or sign SHA-256("Stellar Signed Message:\\n" + challenge) per SEP-53.',
+          },
           expiresAt: { type: 'string', format: 'date-time' },
         },
       },
@@ -2126,15 +2223,41 @@ const spec = {
         properties: {
           address: { type: 'string' },
           challenge: { type: 'string' },
-          signature: { type: 'string', description: 'Base64 ed25519 signature over the challenge string.' },
+          signature: {
+            type: 'string',
+            description:
+              'Base64 ed25519 signature: raw bytes over the challenge string or a SEP-53 signed-message signature.',
+          },
+          signatureScheme: {
+            type: 'string',
+            enum: ['raw', 'sep53'],
+            description:
+              'Optional. Restrict verification to `raw` (challenge bytes) or `sep53` (SHA-256 of "Stellar Signed Message:\\n" + challenge). When omitted both schemes are accepted.',
+          },
         },
       },
       TokenResponse: {
         type: 'object',
+        required: ['token', 'tokenType', 'expiresAt', 'signatureScheme'],
+        required: ['token', 'tokenType', 'expiresAt', 'refreshToken', 'refreshExpiresAt'],
         properties: {
-          token: { type: 'string' },
+          token: { type: 'string', description: 'Short-lived HS256 access JWT.' },
           tokenType: { type: 'string', enum: ['Bearer'] },
           expiresAt: { type: 'string', format: 'date-time' },
+          signatureScheme: {
+            type: 'string',
+            enum: ['raw', 'sep53'],
+            description: 'Signature scheme that verified the submitted challenge signature.',
+          },
+          refreshToken: { type: 'string', description: 'Opaque single-use refresh bearer value; only its SHA-256 hash is stored server-side.' },
+          refreshExpiresAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      RefreshRequest: {
+        type: 'object',
+        required: ['refreshToken'],
+        properties: {
+          refreshToken: { type: 'string', minLength: 1, description: 'Opaque refresh token returned by token issuance or the previous rotation.' },
         },
       },
       DriftItem: {

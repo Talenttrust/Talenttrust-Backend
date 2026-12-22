@@ -8,9 +8,31 @@
  *   // → { Authorization: 'Bearer <token>' }
  */
 
+import { createHash } from 'crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import supertest from 'supertest';
 import type { Application } from 'express';
+
+export type SignatureScheme = 'raw' | 'sep53';
+
+export const SEP53_PREFIX = 'Stellar Signed Message:\n';
+
+/** Sign a challenge using the requested scheme (default: legacy raw bytes). */
+export function signChallenge(
+  keypair: Keypair,
+  challenge: string,
+  scheme: SignatureScheme = 'raw',
+): string {
+  const message = Buffer.from(challenge, 'utf-8');
+  const payload =
+    scheme === 'raw'
+      ? message
+      : createHash('sha256')
+          .update(Buffer.from(SEP53_PREFIX, 'utf-8'))
+          .update(message)
+          .digest();
+  return Buffer.from(keypair.sign(payload)).toString('base64');
+}
 
 /**
  * Perform the full challenge → sign → token flow for a given keypair.
@@ -39,10 +61,8 @@ export async function authHeader(
 
   const { challenge } = challengeRes.body as { challenge: string };
 
-  // 2. Sign the challenge (ed25519 signature over the raw UTF-8 bytes)
-  const msgBytes = Buffer.from(challenge, 'utf-8');
-  const sigBytes = keypair.sign(msgBytes);
-  const signature = Buffer.from(sigBytes).toString('base64');
+  // 2. Sign the challenge (ed25519 signature over the raw UTF-8 bytes by default)
+  const signature = signChallenge(keypair, challenge);
 
   // 3. Exchange for token
   const tokenRes = await supertest(app)

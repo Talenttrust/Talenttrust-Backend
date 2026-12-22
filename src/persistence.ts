@@ -2,8 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import { AuditStore, type AuditSnapshot } from './audit';
+import type { EventStore, EventStoreState } from './indexer/types';
 import {
   EscrowStore,
+  LIST_STATUSES,
   type ChainInfo,
   type ContractRevision,
   type ContractStatus,
@@ -14,8 +16,15 @@ import {
   type Review,
   type TemplateMode,
 } from './store';
+import {
+  WebhookManager,
+  type PendingWebhookDeliveryState,
+  type WebhookManagerState,
+  type WebhookSubscriptionFilter,
+  type WebhookSubscriptionState,
+} from './webhooks';
 
-export const SNAPSHOT_SCHEMA_VERSION = 1;
+export const SNAPSHOT_SCHEMA_VERSION = 2;
 export const DEFAULT_SNAPSHOT_INTERVAL_MS = 30_000;
 
 export interface SerializedMilestone {
@@ -77,12 +86,15 @@ export interface StoreSnapshot {
     nextTemplateId: number;
   };
   audit: AuditSnapshot;
+  webhooks?: WebhookManagerState;
+  indexer: EventStoreState;
 }
 
 export interface SnapshotPersistenceOptions {
   filePath: string;
   intervalMs?: number;
   onError?: (err: unknown) => void;
+  eventStore?: EventStore;
 }
 
 export interface SnapshotController {
@@ -108,8 +120,162 @@ function assertPositiveInt(value: unknown, field: string): number {
   return value;
 }
 
-export function serializeStore(store: EscrowStore): StoreSnapshot {
+export function serializeStore(store: EscrowStore, eventStore?: EventStore): StoreSnapshot {
+function assertNonNegativeInt(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`Corrupt snapshot: "${field}" must be a non-negative integer`);
+  }
+  return value;
+}
+
+function assertNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`Corrupt snapshot: "${field}" must be a non-empty string`);
+  }
+  return value;
+}
+
+function parseWebhookFilter(raw: unknown, field: string): WebhookSubscriptionFilter {
+  if (!isPlainObject(raw)) {
+    throw new Error(`Corrupt snapshot: "${field}" must be an object`);
+  }
+  const filter: WebhookSubscriptionFilter = {};
+  for (const key of Object.keys(raw)) {
+    if (key !== 'parties' && key !== 'contractIds' && key !== 'escrowId') {
+      throw new Error(`Corrupt snapshot: "${field}" contains unknown key "${key}"`);
+    }
+  }
+  if (raw.parties !== undefined) {
+    if (!Array.isArray(raw.parties) || raw.parties.some((p) => typeof p !== 'string' || p.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${field}.parties" must be an array of non-empty strings`);
+    }
+    filter.parties = [...raw.parties];
+  }
+  if (raw.contractIds !== undefined) {
+    if (
+      !Array.isArray(raw.contractIds) ||
+      raw.contractIds.some((id) => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)
+    ) {
+      throw new Error(`Corrupt snapshot: "${field}.contractIds" must be an array of positive integers`);
+    }
+    filter.contractIds = [...raw.contractIds];
+  }
+  if (raw.escrowId !== undefined) {
+    if (!Array.isArray(raw.escrowId) || raw.escrowId.some((id) => typeof id !== 'string' || id.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${field}.escrowId" must be an array of non-empty strings`);
+    }
+    filter.escrowId = [...raw.escrowId];
+  }
+  return filter;
+}
+
+function parseWebhooksSection(raw: unknown): WebhookManagerState {
+  if (!isPlainObject(raw)) {
+    throw new Error('Corrupt snapshot: "webhooks" must be an object');
+  }
+  if (!Array.isArray(raw.subscriptions)) {
+    throw new Error('Corrupt snapshot: "webhooks.subscriptions" must be an array');
+  }
+  if (!Array.isArray(raw.pendingDeliveries)) {
+    throw new Error('Corrupt snapshot: "webhooks.pendingDeliveries" must be an array');
+  }
+
+  const subscriptions: WebhookSubscriptionState[] = raw.subscriptions.map((item, idx) => {
+    const prefix = `webhooks.subscriptions[${idx}]`;
+    if (!isPlainObject(item)) {
+      throw new Error(`Corrupt snapshot: ${prefix} must be an object`);
+    }
+    if (!Array.isArray(item.events) || item.events.length === 0 || item.events.some((e) => typeof e !== 'string' || e.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.events" must be a non-empty array of strings`);
+    }
+    if (typeof item.active !== 'boolean') {
+      throw new Error(`Corrupt snapshot: "${prefix}.active" must be a boolean`);
+    }
+    if (item.previousSecret !== undefined && (typeof item.previousSecret !== 'string' || item.previousSecret.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.previousSecret" must be a non-empty string`);
+    }
+    if (item.previousExpiresAt !== undefined && (typeof item.previousExpiresAt !== 'string' || item.previousExpiresAt.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.previousExpiresAt" must be a non-empty string`);
+    }
+
+    return {
+      id: assertNonEmptyString(item.id, `${prefix}.id`),
+      url: assertNonEmptyString(item.url, `${prefix}.url`),
+      events: [...item.events],
+      ...(item.filter !== undefined ? { filter: parseWebhookFilter(item.filter, `${prefix}.filter`) } : {}),
+      active: item.active,
+      secret: assertNonEmptyString(item.secret, `${prefix}.secret`),
+      ...(item.previousSecret !== undefined ? { previousSecret: item.previousSecret } : {}),
+      ...(item.previousExpiresAt !== undefined ? { previousExpiresAt: item.previousExpiresAt } : {}),
+      createdAt: assertNonEmptyString(item.createdAt, `${prefix}.createdAt`),
+      updatedAt: assertNonEmptyString(item.updatedAt, `${prefix}.updatedAt`),
+    };
+  });
+
+  const pendingDeliveries: PendingWebhookDeliveryState[] = raw.pendingDeliveries.map((item, idx) => {
+    const prefix = `webhooks.pendingDeliveries[${idx}]`;
+    if (!isPlainObject(item)) {
+      throw new Error(`Corrupt snapshot: ${prefix} must be an object`);
+    }
+    if (item.status !== 'pending') {
+      throw new Error(`Corrupt snapshot: "${prefix}.status" must be "pending"`);
+    }
+    if (item.nextAttemptAt !== null && (typeof item.nextAttemptAt !== 'string' || item.nextAttemptAt.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.nextAttemptAt" must be null or a non-empty string`);
+    }
+    if (item.statusCode !== undefined && (typeof item.statusCode !== 'number' || !Number.isInteger(item.statusCode))) {
+      throw new Error(`Corrupt snapshot: "${prefix}.statusCode" must be an integer`);
+    }
+    if (item.lastError !== undefined && typeof item.lastError !== 'string') {
+      throw new Error(`Corrupt snapshot: "${prefix}.lastError" must be a string`);
+    }
+    if (item.redeliveryOf !== undefined && (typeof item.redeliveryOf !== 'string' || item.redeliveryOf.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.redeliveryOf" must be a non-empty string`);
+    }
+    if (item.previousSecret !== undefined && (typeof item.previousSecret !== 'string' || item.previousSecret.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.previousSecret" must be a non-empty string`);
+    }
+    if (item.previousExpiresAt !== undefined && (typeof item.previousExpiresAt !== 'string' || item.previousExpiresAt.length === 0)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.previousExpiresAt" must be a non-empty string`);
+    }
+    const payload = assertNonEmptyString(item.payload, `${prefix}.payload`);
+    let parsedPayload: unknown;
+    try {
+      parsedPayload = JSON.parse(payload);
+    } catch {
+      throw new Error(`Corrupt snapshot: "${prefix}.payload" must be valid JSON`);
+    }
+    if (!isPlainObject(parsedPayload)) {
+      throw new Error(`Corrupt snapshot: "${prefix}.payload" must encode a JSON object`);
+    }
+
+    return {
+      id: assertNonEmptyString(item.id, `${prefix}.id`),
+      subscriptionId: assertNonEmptyString(item.subscriptionId, `${prefix}.subscriptionId`),
+      eventId: assertNonEmptyString(item.eventId, `${prefix}.eventId`),
+      eventType: assertNonEmptyString(item.eventType, `${prefix}.eventType`),
+      status: 'pending',
+      attempts: assertNonNegativeInt(item.attempts, `${prefix}.attempts`),
+      ...(item.statusCode !== undefined ? { statusCode: item.statusCode } : {}),
+      ...(item.lastError !== undefined ? { lastError: item.lastError } : {}),
+      ...(item.redeliveryOf !== undefined ? { redeliveryOf: item.redeliveryOf } : {}),
+      nextAttemptAt: item.nextAttemptAt,
+      createdAt: assertNonEmptyString(item.createdAt, `${prefix}.createdAt`),
+      updatedAt: assertNonEmptyString(item.updatedAt, `${prefix}.updatedAt`),
+      url: assertNonEmptyString(item.url, `${prefix}.url`),
+      secret: assertNonEmptyString(item.secret, `${prefix}.secret`),
+      ...(item.previousSecret !== undefined ? { previousSecret: item.previousSecret } : {}),
+      ...(item.previousExpiresAt !== undefined ? { previousExpiresAt: item.previousExpiresAt } : {}),
+      payload,
+    };
+  });
+
+  return { subscriptions, pendingDeliveries };
+}
+
+export function serializeStore(store: EscrowStore, webhooks?: WebhookManager): StoreSnapshot {
   const state = store.exportState();
+  const indexerState = eventStore ? eventStore.exportState() : { cursor: null, events: [] };
 
   const contracts: SerializedContract[] = state.contracts.map((c) => ({
     id: c.id,
@@ -172,10 +338,16 @@ export function serializeStore(store: EscrowStore): StoreSnapshot {
       nextTemplateId: state.nextTemplateId,
     },
     audit: structuredClone(state.audit),
+    webhooks: webhooks ? webhooks.exportState() : { subscriptions: [], pendingDeliveries: [] },
+    indexer: {
+      cursor: indexerState.cursor,
+      events: structuredClone(indexerState.events),
+    },
   };
 }
 
-export function restoreStore(store: EscrowStore, snapshot: unknown): void {
+export function restoreStore(store: EscrowStore, snapshot: unknown, eventStore?: EventStore): void {
+export function restoreStore(store: EscrowStore, snapshot: unknown, webhooks?: WebhookManager): void {
   if (!isPlainObject(snapshot)) {
     throw new Error('Corrupt snapshot: root value must be a JSON object');
   }
@@ -188,6 +360,25 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
     throw new Error(
       `Unsupported snapshot schemaVersion ${version} (this build supports up to ${SNAPSHOT_SCHEMA_VERSION})`,
     );
+  }
+
+  let indexerState: EventStoreState | undefined;
+  if (snapshot.indexer !== undefined) {
+    const rawIndexer = snapshot.indexer;
+    if (!isPlainObject(rawIndexer)) {
+      throw new Error('Corrupt snapshot: "indexer" must be an object');
+    }
+    const rawCursor = rawIndexer.cursor;
+    if (rawCursor !== null && typeof rawCursor !== 'string') {
+      throw new Error('Corrupt snapshot: "indexer.cursor" must be a string or null');
+    }
+    if (!Array.isArray(rawIndexer.events)) {
+      throw new Error('Corrupt snapshot: "indexer.events" must be an array');
+    }
+    indexerState = {
+      cursor: rawCursor,
+      events: structuredClone(rawIndexer.events) as EventStoreState['events'],
+    };
   }
 
   if (!Array.isArray(snapshot.contracts)) {
@@ -238,6 +429,9 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
       };
     });
 
+    if (!LIST_STATUSES.includes(raw.status as ContractStatus)) {
+      throw new Error(`Corrupt snapshot: contracts[${idx}].status has unknown value "${String(raw.status)}"`);
+    }
     return {
       id: assertPositiveInt(raw.id, `contracts[${idx}].id`),
       title: String(raw.title),
@@ -287,6 +481,9 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
       };
     });
 
+    if (raw.mode !== 'fixed' && raw.mode !== 'percent') {
+      throw new Error(`Corrupt snapshot: templates[${idx}].mode has unknown value "${String(raw.mode)}"`);
+    }
     return {
       id: assertPositiveInt(raw.id, `templates[${idx}].id`),
       owner: String(raw.owner),
@@ -299,6 +496,49 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
       updatedAt: String(raw.updatedAt),
     };
   });
+
+  // Reject duplicate contract ids.
+  const contractIdsSeen = new Set<number>();
+  for (const c of contracts) {
+    if (contractIdsSeen.has(c.id)) {
+      throw new Error(`Corrupt snapshot: duplicate contract id ${c.id}`);
+    }
+    contractIdsSeen.add(c.id);
+  }
+
+  // Reject duplicate template ids.
+  const templateIdsSeen = new Set<number>();
+  for (const t of templates) {
+    if (templateIdsSeen.has(t.id)) {
+      throw new Error(`Corrupt snapshot: duplicate template id ${t.id}`);
+    }
+    templateIdsSeen.add(t.id);
+  }
+
+  // counters.nextId must be greater than every contract id.
+  const maxContractId = contracts.reduce((m, c) => Math.max(m, c.id), 0);
+  if (nextId <= maxContractId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextId (${nextId}) must be greater than every contract id (max ${maxContractId})`,
+    );
+  }
+
+  // counters.nextReviewId must be greater than every review id.
+  const rawReviews = snapshot.reviews as Array<{ id?: unknown }>;
+  const maxReviewId = rawReviews.reduce((m, r) => Math.max(m, typeof r?.id === 'number' ? r.id : 0), 0);
+  if (nextReviewId <= maxReviewId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextReviewId (${nextReviewId}) must be greater than every review id (max ${maxReviewId})`,
+    );
+  }
+
+  // counters.nextTemplateId must be greater than every template id.
+  const maxTemplateId = templates.reduce((m, t) => Math.max(m, t.id), 0);
+  if (nextTemplateId <= maxTemplateId) {
+    throw new Error(
+      `Corrupt snapshot: counters.nextTemplateId (${nextTemplateId}) must be greater than every template id (max ${maxTemplateId})`,
+    );
+  }
 
   const rawAudit = snapshot.audit;
   if (
@@ -317,13 +557,28 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
   };
 
   // Validate audit hash chain before mutating the target store.
-  const auditVerifier = new AuditStore();
+  const auditVerifier = new AuditStore(store.audit.getMaxEntries());
   auditVerifier.loadSnapshot(auditSnapshot);
   const verification = auditVerifier.verify();
   if (!verification.valid) {
     throw new Error(
       `Corrupt snapshot: audit hash chain verification failed at seq ${verification.brokenAt ?? 'unknown'}`,
     );
+  }
+
+  // Validate webhooks section (required for v2+, optional/empty for v1).
+  let webhookState: WebhookManagerState = { subscriptions: [], pendingDeliveries: [] };
+  if (version >= 2 || snapshot.webhooks !== undefined) {
+    webhookState = parseWebhooksSection(snapshot.webhooks);
+  }
+
+  if (eventStore && indexerState) {
+    try {
+      eventStore.importState(indexerState);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Corrupt snapshot: invalid "indexer" section (${detail})`);
+    }
   }
 
   store.importState({
@@ -337,23 +592,35 @@ export function restoreStore(store: EscrowStore, snapshot: unknown): void {
     nextTemplateId,
     audit: auditSnapshot,
   });
+
+  if (webhooks) {
+    webhooks.importState(webhookState);
+  }
 }
 
-export function writeSnapshotAtomic(filePath: string, store: EscrowStore): void {
+export function writeSnapshotAtomic(filePath: string, store: EscrowStore, eventStore?: EventStore): void {
+export function writeSnapshotAtomic(filePath: string, store: EscrowStore, webhooks?: WebhookManager): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(
     dir,
     `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
   );
-  const payload = JSON.stringify(serializeStore(store));
   let fd: number | undefined;
+  const payload = JSON.stringify(serializeStore(store, eventStore));
+  const payload = JSON.stringify(serializeStore(store, webhooks));
   try {
     fd = fs.openSync(tmpPath, 'wx');
     fs.writeFileSync(fd, payload, 'utf8');
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(tmpPath, 0o600);
+    } catch {
+      // ignore chmod errors on filesystems that do not support POSIX modes
+    }
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
     if (fd !== undefined) {
@@ -390,7 +657,8 @@ export function writeSnapshotAtomic(filePath: string, store: EscrowStore): void 
   }
 }
 
-export function loadSnapshotFile(filePath: string, store: EscrowStore): boolean {
+export function loadSnapshotFile(filePath: string, store: EscrowStore, eventStore?: EventStore): boolean {
+export function loadSnapshotFile(filePath: string, store: EscrowStore, webhooks?: WebhookManager): boolean {
   if (!fs.existsSync(filePath)) {
     return false;
   }
@@ -402,7 +670,8 @@ export function loadSnapshotFile(filePath: string, store: EscrowStore): boolean 
     const detail = err instanceof Error ? err.message : String(err);
     throw new Error(`Corrupt snapshot file "${filePath}": invalid JSON (${detail})`);
   }
-  restoreStore(store, parsed);
+  restoreStore(store, parsed, eventStore);
+  restoreStore(store, parsed, webhooks);
   return true;
 }
 
@@ -418,6 +687,7 @@ export function parseSnapshotIntervalMs(raw: string | undefined): number {
 export function startSnapshotPersistence(
   store: EscrowStore,
   options: SnapshotPersistenceOptions,
+  webhooks?: WebhookManager,
 ): SnapshotController {
   const intervalMs = options.intervalMs ?? DEFAULT_SNAPSHOT_INTERVAL_MS;
   const onError =
@@ -429,7 +699,8 @@ export function startSnapshotPersistence(
   let stopped = false;
 
   const flush = () => {
-    writeSnapshotAtomic(options.filePath, store);
+    writeSnapshotAtomic(options.filePath, store, options.eventStore);
+    writeSnapshotAtomic(options.filePath, store, webhooks);
   };
 
   const timer = setInterval(() => {
