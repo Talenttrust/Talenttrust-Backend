@@ -10,6 +10,7 @@
  * deprecated and lossy above Number.MAX_SAFE_INTEGER.
  */
 
+import { StrKey } from '@stellar/stellar-sdk';
 import { parseAmount, checkedAdd, I128_MAX } from './amount';
 import { HttpError } from './amount-error';
 import { AuditStore, type AuditAction, type AuditContext, type AuditSnapshot, type AuditState } from './audit';
@@ -811,11 +812,19 @@ export class EscrowStore {
     budget?: unknown;
   }): EscrowContract {
     const { client, freelancer } = input;
-    if (typeof client !== 'string' || typeof freelancer !== 'string' || !client || !freelancer) {
-      throw new HttpError(400, 'invalid_parties', 'client and freelancer are required strings');
+    if (typeof client !== 'string' || !StrKey.isValidEd25519PublicKey(client)) {
+      throw new HttpError(400, 'invalid_address', 'client must be a valid Stellar G... public key');
+    }
+    if (typeof freelancer !== 'string' || !StrKey.isValidEd25519PublicKey(freelancer)) {
+      throw new HttpError(400, 'invalid_address', 'freelancer must be a valid Stellar G... public key');
     }
     if (client === freelancer) {
       throw new HttpError(400, 'invalid_parties', 'client and freelancer must differ');
+    }
+    if (input.token !== undefined && input.token !== '') {
+      if (typeof input.token !== 'string' || (input.token !== 'XLM' && !StrKey.isValidContract(input.token))) {
+        throw new HttpError(400, 'invalid_address', 'token must be XLM or a valid Stellar C... contract id');
+      }
     }
     let milestones: InternalContract['milestones'];
     let template: InternalTemplate | undefined;
@@ -1854,7 +1863,9 @@ export class EscrowStore {
 
   createTemplate(input: { owner?: unknown; name?: unknown; description?: unknown; mode?: unknown; milestones?: unknown }): Template {
     const { owner, name, description, mode } = input;
-    if (typeof owner !== 'string' || !owner) throw new HttpError(400, 'invalid_owner', 'owner is required');
+    if (typeof owner !== 'string' || !StrKey.isValidEd25519PublicKey(owner)) {
+      throw new HttpError(400, 'invalid_address', 'owner must be a valid Stellar G... public key');
+    }
     if (typeof name !== 'string' || !name || name.length > 80) {
       throw new HttpError(400, 'invalid_name', 'name is required (max 80 characters)');
     }
@@ -2069,11 +2080,17 @@ export class EscrowStore {
 
   /** Seed a few demo engagements so the API is explorable out of the box. */
   seed(): this {
+    const demoClientA = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 1));
+    const demoFreelancerA = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 2));
+    const demoClientB = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 3));
+    const demoFreelancerB = StrKey.encodeEd25519PublicKey(Buffer.alloc(32, 4));
+    const demoToken = StrKey.encodeContract(Buffer.alloc(32, 5));
+
     const a = this.create({
       title: 'Landing page redesign',
-      client: 'GCLIENTDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      freelancer: 'GFREELANCERDEMOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      token: 'CDEMOTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      client: demoClientA,
+      freelancer: demoFreelancerA,
+      token: demoToken,
       milestones: [
         { title: 'Wireframes', amount: 2500000 },
         { title: 'Visual design', amount: 5000000 },
@@ -2084,9 +2101,9 @@ export class EscrowStore {
     this.release(a.id, 0);
     const b = this.create({
       title: 'Smart contract audit',
-      client: 'GCLIENTDEMOBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-      freelancer: 'GFREELANCERDEMOBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
-      token: 'CDEMOTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      client: demoClientB,
+      freelancer: demoFreelancerB,
+      token: demoToken,
       milestones: [{ title: 'Audit report', amount: 20000000 }],
     });
     this.deposit(b.id, 20000000);

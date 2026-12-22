@@ -10,6 +10,7 @@ const OUTSIDER = Keypair.random().publicKey();
 
 const actions: Action[] = ['deposit', 'release', 'dispute', 'resolve', 'cancel', 'rate'];
 // Advisory callers: only the dispute party check looks at `as`.
+const callers = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', outsider: 'GX', anonymous: undefined };
 const callers = { client: CLIENT, freelancer: FREELANCER, outsider: OUTSIDER, anonymous: undefined };
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -20,6 +21,7 @@ const DAY = 24 * 60 * 60 * 1000;
 function fixture(status: ContractStatus = 'Created') {
   let now = Date.now();
   const store = new EscrowStore(() => new Date(now));
+  const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: [10, 20] });
   const c = store.create({ client: CLIENT, freelancer: FREELANCER, milestones: [10, 20] });
   switch (status) {
     case 'Created':
@@ -35,10 +37,12 @@ function fixture(status: ContractStatus = 'Created') {
       break;
     case 'Disputed':
       store.deposit(c.id, 15);
+      store.openDispute(c.id, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'late');
       store.openDispute(c.id, CLIENT, 'late');
       break;
     case 'Resolved':
       store.deposit(c.id, 15);
+      store.openDispute(c.id, 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', 'late');
       store.openDispute(c.id, CLIENT, 'late');
       store.resolveDispute(c.id, 5000);
       break;
@@ -111,6 +115,7 @@ describe('state machine and action discovery', () => {
   test('allowed actions per status follow the transition table', async () => {
     const allowed = async (status: ContractStatus) => {
       const { app, id } = fixture(status);
+      const { body } = await request(app).get(`/api/v1/contracts/${id}/actions`).query({ as: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3' }).expect(200);
       const { body } = await request(app).get(`/api/v1/contracts/${id}/actions`).query({ as: CLIENT }).expect(200);
       return body.actions.filter((a: AllowedAction) => a.allowed).map((a: AllowedAction) => a.action);
     };
@@ -167,7 +172,7 @@ describe('state machine and action discovery', () => {
 
   test('reports exact remaining capacity for large integer amounts', async () => {
     const store = new EscrowStore();
-    const c = store.create({ client: 'GC', freelancer: 'GF', milestones: ['900719925474099312345'] });
+    const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: ['900719925474099312345'] });
     const { body } = await request(createApp({ store })).get(`/api/v1/contracts/${c.id}/actions`).expect(200);
     expect(body.actions.find((a: AllowedAction) => a.action === 'deposit').params.maxDeposit).toBe('900719925474099312345');
     store.deposit(c.id, '900719925474099312345');
@@ -199,6 +204,7 @@ describe('state machine and action discovery', () => {
     expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: OUTSIDER }).expect(403)).body.error).toBe(
       'forbidden',
     );
+    expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3' }).expect(409)).body.error).toBe(
     expect((await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: CLIENT }).expect(409)).body.error).toBe(
       'contract_not_active',
     );
@@ -215,7 +221,7 @@ describe('state machine and action discovery', () => {
     const created = fixture('Created');
     created.store.release(created.id, 0);
     expect(() => created.store.release(created.id, 0)).toThrow('Milestone already released');
-    const big = created.store.create({ client: 'GC', freelancer: 'GF', milestones: ['100'] });
+    const big = created.store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: ['100'] });
     for (const amount of ['no', '0', '-1', '1.5']) {
       expect(() => created.store.deposit(big.id, amount)).toThrow(/amount/);
     }

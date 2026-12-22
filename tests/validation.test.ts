@@ -1,7 +1,20 @@
 import express, { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { z, ZodTypeAny } from 'zod';
+import { StrKey } from '@stellar/stellar-sdk';
 import { validate, ValidationDetail } from '../src/validation/middleware';
+import {
+  CreateContractBody,
+  CreateTemplateBody,
+  DeleteTemplateBody,
+  ReputationAddressParam,
+  STELLAR_PUBLIC_KEY_RE,
+  STELLAR_TOKEN_RE,
+  TemplateOwnerQuery,
+  UpdateTemplateBody,
+} from '../src/validation/schemas';
+import { EscrowStore, HttpError } from '../src/store';
+import { TEST_CLIENT, TEST_FREELANCER, TEST_TOKEN } from './helpers/addresses';
 import { EscrowStore, HttpError } from '../src/store';
 import { createApp } from '../src/app';
 
@@ -366,5 +379,108 @@ describe('contract edit, extend-deadline, review, and link request body schemas'
       .send({ client: 'GA', fundingDeadline: 'not-a-date' });
     expect(invalidDeadlineRes.status).toBe(400);
     expect(invalidDeadlineRes.body.error).toBe('invalid_deadline');
+  });
+});
+
+describe('Stellar address and token validation', () => {
+  it('returns 400 invalid_address naming body.client for malformed client', async () => {
+    const app = buildApp({ body: CreateContractBody }, '/contracts');
+    const res = await request(app)
+      .post('/contracts')
+      .send({ client: 'not-a-key', freelancer: TEST_FREELANCER, milestones: [100] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_address');
+    expect(res.body.details).toEqual([
+      expect.objectContaining({ path: 'body.client' }),
+    ]);
+  });
+
+  it('returns 400 invalid_address naming body.freelancer for non-checksummed G... key', async () => {
+    const app = buildApp({ body: CreateContractBody }, '/contracts');
+    const badChecksum = `G${'A'.repeat(55)}`;
+    const res = await request(app)
+      .post('/contracts')
+      .send({ client: TEST_CLIENT, freelancer: badChecksum, milestones: [100] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_address');
+    expect(res.body.details).toEqual([
+      expect.objectContaining({ path: 'body.freelancer' }),
+    ]);
+  });
+
+  it('accepts XLM or a valid C... contract id for token and rejects anything else', async () => {
+    const app = buildApp({ body: CreateContractBody }, '/contracts');
+
+    const xlmRes = await request(app)
+      .post('/contracts')
+      .send({ client: TEST_CLIENT, freelancer: TEST_FREELANCER, token: 'XLM', milestones: [100] });
+    expect(xlmRes.status).toBe(200);
+
+    const contractRes = await request(app)
+      .post('/contracts')
+      .send({ client: TEST_CLIENT, freelancer: TEST_FREELANCER, token: TEST_TOKEN, milestones: [100] });
+    expect(contractRes.status).toBe(200);
+
+    const badTokenRes = await request(app)
+      .post('/contracts')
+      .send({ client: TEST_CLIENT, freelancer: TEST_FREELANCER, token: 'USDC', milestones: [100] });
+    expect(badTokenRes.status).toBe(400);
+    expect(badTokenRes.body.error).toBe('invalid_address');
+    expect(badTokenRes.body.details).toEqual([
+      expect.objectContaining({ path: 'body.token' }),
+    ]);
+
+    const badChecksumToken = `C${'A'.repeat(55)}`;
+    const badChecksumRes = await request(app)
+      .post('/contracts')
+      .send({ client: TEST_CLIENT, freelancer: TEST_FREELANCER, token: badChecksumToken, milestones: [100] });
+    expect(badChecksumRes.status).toBe(400);
+    expect(badChecksumRes.body.error).toBe('invalid_address');
+  });
+
+  it('enforces valid G... keys for template owner and ReputationAddressParam', async () => {
+    const createTplApp = buildApp({ body: CreateTemplateBody }, '/templates');
+    const r1 = await request(createTplApp)
+      .post('/templates')
+      .send({ owner: 'bad-owner', name: 'T', mode: 'fixed', milestones: [{ amount: 100 }] });
+    expect(r1.status).toBe(400);
+    expect(r1.body.error).toBe('invalid_address');
+    expect(r1.body.details).toEqual([expect.objectContaining({ path: 'body.owner' })]);
+
+    const updateTplApp = buildApp({ body: UpdateTemplateBody }, '/templates/1');
+    const r2 = await request(updateTplApp).post('/templates/1').send({ owner: 'bad-owner' });
+    expect(r2.status).toBe(400);
+    expect(r2.body.error).toBe('invalid_address');
+
+    const queryTplApp = buildApp({ query: TemplateOwnerQuery }, '/templates');
+    const r3 = await request(queryTplApp).post('/templates?owner=bad-owner').send({});
+    expect(r3.status).toBe(400);
+    expect(r3.body.error).toBe('invalid_address');
+
+    const delTplApp = buildApp({ body: DeleteTemplateBody }, '/templates/1');
+    const r4 = await request(delTplApp).post('/templates/1').send({ owner: 'bad-owner' });
+    expect(r4.status).toBe(400);
+    expect(r4.body.error).toBe('invalid_address');
+
+    const repApp = buildApp({ params: ReputationAddressParam }, '/reputation/:address');
+    const r5 = await request(repApp).post('/reputation/not-a-stellar-key').send({});
+    expect(r5.status).toBe(400);
+    expect(r5.body.error).toBe('invalid_address');
+    expect(r5.body.details).toEqual([expect.objectContaining({ path: 'params.address' })]);
+  });
+
+  it('seed() creates contracts with valid StrKeys', () => {
+    const store = new EscrowStore().seed();
+    const contracts = store.list();
+    expect(contracts.length).toBeGreaterThan(0);
+    for (const c of contracts) {
+      expect(StrKey.isValidEd25519PublicKey(c.client)).toBe(true);
+      expect(StrKey.isValidEd25519PublicKey(c.freelancer)).toBe(true);
+      expect(c.token === 'XLM' || StrKey.isValidContract(c.token)).toBe(true);
+      expect(STELLAR_PUBLIC_KEY_RE.test(c.client)).toBe(true);
+      expect(STELLAR_TOKEN_RE.test(c.token)).toBe(true);
+    }
   });
 });

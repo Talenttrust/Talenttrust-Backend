@@ -19,6 +19,7 @@ import {
   ListQuery,
   MilestoneIndexParam,
   RateBody,
+  ReputationAddressParam,
   ResolveBody,
   TEMPLATE_RULES,
   TemplateOwnerQuery,
@@ -131,13 +132,9 @@ const errorResponses = {
 
 const [idParam] = zodParameters(IdParam, 'path', { id: { description: 'Contract ID (positive integer)' } });
 const [indexParam] = zodParameters(MilestoneIndexParam, 'path', { index: { description: 'Milestone index (0-19)' } });
-const addressParam = {
-  name: 'address',
-  in: 'path',
-  required: true,
-  schema: { type: 'string', minLength: 1 },
-  description: 'Stellar address',
-};
+const [addressParam] = zodParameters(ReputationAddressParam, 'path', {
+  address: { description: 'Stellar G... ed25519 public key' },
+});
 const contractRef = { $ref: '#/components/schemas/EscrowContract' };
 const reviewRef = { $ref: '#/components/schemas/Review' };
 const errorRef = { $ref: '#/components/schemas/ErrorResponse' };

@@ -78,11 +78,11 @@ describe('contract list pagination, sorting and filters', () => {
   it('supports every sort option with totalAmount tie-break by id', async () => {
     const store = new EscrowStore();
     // same totalAmount (100) for ids 1..5 to force tie-break by id, plus distinct amounts
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 1
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 2
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 3
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] }); // id 4
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 50 }] }); // id 5
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 1
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 2
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 3
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] }); // id 4
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 50 }] }); // id 5
     const app = createApp({ store });
 
     const sorts: string[] = ['createdAt', '-createdAt', 'updatedAt', '-updatedAt', 'totalAmount', '-totalAmount'];
@@ -99,7 +99,7 @@ describe('contract list pagination, sorting and filters', () => {
   it('filters by status alone and combined', async () => {
     const store = steppedStore();
     makeContracts(store, 3); // ids 1..3 Created
-    store.create({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] }); // id 4 Created
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] }); // id 4 Created
     // fund one to make it Funded
     const app = createApp({ store });
     await request(app).post('/api/v1/contracts/4/deposit').send({ amount: 100 });
@@ -124,16 +124,16 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('filters by party and role (role requires party)', async () => {
     const store = new EscrowStore();
-    store.create({ client: 'CLIENT-A', freelancer: 'FREELANCER-B', milestones: [{ amount: 100 }] });
-    store.create({ client: 'CLIENT-C', freelancer: 'FREELANCER-B', milestones: [{ amount: 100 }] });
-    store.create({ client: 'CLIENT-A', freelancer: 'FREELANCER-D', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK6XNB', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALBA2C', milestones: [{ amount: 100 }] });
     const app = createApp({ store });
 
-    const party = await request(app).get('/api/v1/contracts?party=CLIENT-A');
+    const party = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B');
     expect(party.status).toBe(200);
     expect(party.body.data.length).toBe(2);
 
-    const roleClient = await request(app).get('/api/v1/contracts?party=FREELANCER-B&role=freelancer');
+    const roleClient = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK47FR&role=freelancer');
     expect(roleClient.status).toBe(200);
     expect(roleClient.body.data.length).toBe(2);
 
@@ -141,20 +141,20 @@ describe('contract list pagination, sorting and filters', () => {
     expect(roleWithoutParty.status).toBe(400);
     expect(roleWithoutParty.body.error).toBe('invalid_query');
 
-    const invalidRole = await request(app).get('/api/v1/contracts?party=CLIENT-A&role=admin');
+    const invalidRole = await request(app).get('/api/v1/contracts?party=GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK2H4B&role=admin');
     expect(invalidRole.status).toBe(400);
   });
 
   it('filters by token and createdAfter/createdBefore', async () => {
     const store = new EscrowStore();
-    store.create({ client: 'GA', freelancer: 'GB', token: 'XLM', milestones: [{ amount: 100 }] });
-    store.create({ client: 'GA', freelancer: 'GB', token: 'USDC', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: 'XLM', milestones: [{ amount: 100 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ', milestones: [{ amount: 100 }] });
     const app = createApp({ store });
 
-    const byToken = await request(app).get('/api/v1/contracts?token=USDC');
+    const byToken = await request(app).get('/api/v1/contracts?token=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ');
     expect(byToken.status).toBe(200);
     expect(byToken.body.data.length).toBe(1);
-    expect(byToken.body.data[0].token).toBe('USDC');
+    expect(byToken.body.data[0].token).toBe('CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ');
 
     const now = new Date().toISOString();
     const future = new Date(Date.now() + 10000).toISOString();
@@ -211,7 +211,7 @@ describe('contract list pagination, sorting and filters', () => {
     const first = await request(app).get('/api/v1/contracts?limit=5&sort=createdAt');
     const cursor = first.body.page.nextCursor;
     // create a new contract between fetches
-    store.create({ client: 'GX', freelancer: 'GY', milestones: [{ amount: 1 }] });
+    store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALDISS', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALFQLC', milestones: [{ amount: 1 }] });
     const second = await request(app)
       .get(`/api/v1/contracts?limit=5&sort=createdAt&cursor=${encodeURIComponent(cursor as string)}`);
     expect(second.status).toBe(200);
@@ -222,9 +222,9 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('filters by title substring q (case-insensitive and trimmed)', async () => {
     const store = steppedStore();
-    store.create({ title: 'Landing page redesign', client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
-    store.create({ title: 'Smart contract audit', client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] });
-    store.create({ title: 'Mobile UI DESIGN system', client: 'GA', freelancer: 'GB', milestones: [{ amount: 150 }] });
+    store.create({ title: 'Landing page redesign', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
+    store.create({ title: 'Smart contract audit', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] });
+    store.create({ title: 'Mobile UI DESIGN system', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 150 }] });
     const app = createApp({ store });
 
     const res = await request(app).get('/api/v1/contracts?q=design');
@@ -248,8 +248,8 @@ describe('contract list pagination, sorting and filters', () => {
   it('paginates filtered q results with stable pages and cursors', async () => {
     const store = steppedStore();
     for (let i = 1; i <= 5; i++) {
-      store.create({ title: `Design milestone ${i}`, client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
-      store.create({ title: `Backend task ${i}`, client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+      store.create({ title: `Design milestone ${i}`, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
+      store.create({ title: `Backend task ${i}`, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
     }
     const app = createApp({ store });
 
@@ -275,7 +275,7 @@ describe('contract list pagination, sorting and filters', () => {
 
   it('includes q in the list ETag query string', async () => {
     const store = steppedStore();
-    store.create({ title: 'Landing page redesign', client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+    store.create({ title: 'Landing page redesign', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
     const app = createApp({ store });
 
     const a = await request(app).get('/api/v1/contracts?q=design').expect(200);

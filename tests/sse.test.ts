@@ -38,7 +38,7 @@ function waitForText(response: IncomingMessage, expected: string): Promise<strin
 }
 
 describe('contract SSE stream', () => {
-  const createContract = (store: EscrowStore) => store.create({ client: 'GA', freelancer: 'GB', milestones: [100] });
+  const createContract = (store: EscrowStore) => store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [100] });
 
   it('streams only matching contract events with public JSON', async () => {
     const store = new EscrowStore();
@@ -81,7 +81,7 @@ describe('contract SSE stream', () => {
     const { server, port } = await listen(app);
     const stream = await connect(port, `/api/v1/contracts/${contract.id}/stream`);
     const received = waitForText(stream, 'event: dispute.raised');
-    const dispute = { raisedBy: 'GA', reason: 'private dispute details' };
+    const dispute = { raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', reason: 'private dispute details' };
     store.events.emit('dispute.raised', { contract: { ...contract, dispute }, dispute });
     const text = await received;
     expect(text).not.toContain('private dispute details');

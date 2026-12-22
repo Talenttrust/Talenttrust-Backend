@@ -4,7 +4,7 @@ import { EscrowStore } from '../src/store';
 
 describe('request body errors', () => {
   const app = createApp({ store: new EscrowStore() });
-  const validContract = { client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] };
+  const validContract = { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] };
 
   afterEach(() => jest.restoreAllMocks());
 

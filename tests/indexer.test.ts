@@ -665,7 +665,7 @@ describe('InMemoryEventStore', () => {
         ...base,
         event: {
           type: 'Created',
-          data: { escrowId, client: 'C', freelancer: 'F', total: '100' },
+          data: { escrowId, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKOVJA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKROWR', total: '100' },
         },
       };
     }
@@ -899,7 +899,7 @@ describe('GET /chain/events validation', () => {
         txHash: 'hash-1',
         event: {
           type: 'Created',
-          data: { escrowId: '1', client: 'GA', freelancer: 'GB', total: '100' },
+          data: { escrowId: '1', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', total: '100' },
         },
       },
       {

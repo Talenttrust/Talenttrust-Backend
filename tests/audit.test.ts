@@ -12,7 +12,7 @@ describe('TalentTrust API', () => {
     it('returns contract history with correct before/after states', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }, { amount: 50 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }, { amount: 50 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 });
@@ -46,7 +46,7 @@ describe('TalentTrust API', () => {
     it('failed release does not create audit entry', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 50 });
@@ -61,11 +61,11 @@ describe('TalentTrust API', () => {
     it('resolve entry contains split details', async () => {
       const { body: created } = await request(app)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 200 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 200 }] });
       const id = created.id;
 
       await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 200 });
-      await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GA', reason: 'test' });
+      await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', reason: 'test' });
       await request(app).post(`/api/v1/contracts/${id}/resolve`).send({ freelancerBps: 7000 });
 
       const history = await request(app).get(`/api/v1/contracts/${id}/history`).expect(200);
@@ -82,7 +82,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(testApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const id = created.id;
 
       await request(testApp).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 });
@@ -118,7 +118,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 50 }, { amount: 50 }, { amount: 50 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 50 }, { amount: 50 }, { amount: 50 }] });
       const id = created.id;
 
       await request(freshApp).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 });
@@ -275,14 +275,14 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
       await request(freshApp)
         .patch(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'GA', title: 'New title' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', title: 'New title' })
         .expect(200);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -302,7 +302,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -310,7 +310,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .patch(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'WRONG', title: 'Bad actor' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHXJBK', title: 'Bad actor' })
         .expect(403);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -323,7 +323,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -331,7 +331,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .post(`/api/v1/contracts/${contractId}/extend-deadline`)
         .set('If-Match', etag)
-        .send({ client: 'GA', fundingDeadline: newDeadline })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', fundingDeadline: newDeadline })
         .expect(200);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -350,7 +350,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -358,7 +358,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .post(`/api/v1/contracts/${contractId}/extend-deadline`)
         .set('If-Match', etag)
-        .send({ client: 'GA', fundingDeadline: '2000-01-01T00:00:00.000Z' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', fundingDeadline: '2000-01-01T00:00:00.000Z' })
         .expect(400);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);
@@ -371,14 +371,14 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
       await request(freshApp)
         .delete(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'GA' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' })
         .expect(204);
 
       // Contract is gone — GET should 404
@@ -401,7 +401,7 @@ describe('TalentTrust API', () => {
 
       const { body: created } = await request(freshApp)
         .post('/api/v1/contracts')
-        .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }] });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }] });
       const contractId = created.id;
       const etag = `"${contractId}-${created.version}"`;
 
@@ -409,7 +409,7 @@ describe('TalentTrust API', () => {
       await request(freshApp)
         .delete(`/api/v1/contracts/${contractId}`)
         .set('If-Match', etag)
-        .send({ client: 'WRONG' })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHXJBK' })
         .expect(403);
 
       const history = await request(freshApp).get(`/api/v1/contracts/${contractId}/history`).expect(200);

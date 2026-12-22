@@ -234,14 +234,14 @@ describe('Parity reconciliation cron endpoint', () => {
     overrides: Partial<OnChainEscrow> = {},
   ) {
     const created = store.create({
-      client: overrides.client ?? 'GCLIENT',
-      freelancer: overrides.freelancer ?? 'GFREELANCER',
+      client: overrides.client ?? 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+      freelancer: overrides.freelancer ?? 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
       token: overrides.token ?? DEFAULT_TOKEN,
       milestones: (overrides.milestones ?? [{ index: 0, amount: '100', released: false }]).map((m: any) => ({ amount: Number(m.amount) })),
     });
     chain.escrows.set(escrowId, {
-      client: overrides.client ?? 'GCLIENT',
-      freelancer: overrides.freelancer ?? 'GFREELANCER',
+      client: overrides.client ?? 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+      freelancer: overrides.freelancer ?? 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
       token: overrides.token ?? DEFAULT_TOKEN,
       totalAmount: overrides.totalAmount ?? '100',
       fundedAmount: overrides.fundedAmount ?? '0',
@@ -323,8 +323,8 @@ describe('Parity reconciliation cron endpoint', () => {
 
     // Introduce drift on-chain for one contract.
     chain.escrows.set('E_DRIFT', {
-      client: 'GCLIENT',
-      freelancer: 'GFREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
       token: DEFAULT_TOKEN,
       totalAmount: '100',
       fundedAmount: '100',
@@ -380,8 +380,8 @@ describe('Parity reconciliation cron endpoint', () => {
       status: 'Created',
     });
     chain.escrows.set('E_DRIFT2', {
-      client: 'GCLIENT',
-      freelancer: 'GFREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
       token: DEFAULT_TOKEN,
       totalAmount: '100',
       fundedAmount: '100',
