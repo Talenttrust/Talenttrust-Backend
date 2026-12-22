@@ -966,7 +966,7 @@ export function createApp(deps: AppDeps = {}) {
       }
     }),
   );
-  v1.get('/tx', wrap((req) => ({ data: txRelay.listRecent(req.query.limit) })));
+  v1.get('/tx', wrap((req) => ({ data: txRelay.listRecent(req.query.limit, req.query.status) })));
   v1.get(
     '/tx/:hash',
     wrap(async (req, res) => {

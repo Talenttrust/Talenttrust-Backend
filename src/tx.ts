@@ -33,10 +33,17 @@ const MUTATING_SET = new Set<string>(ESCROW_MUTATING_FUNCTIONS);
 
 export const ESCROW_ERRORS: Record<number, string> = escrowErrors;
 
+export const RELAYED_TX_STATUSES = ['PENDING', 'SUCCESS', 'FAILED'] as const;
+export type RelayedTxStatus = (typeof RELAYED_TX_STATUSES)[number];
+
 export interface RelayedTxEntry {
   hash: string;
   function: string;
   submittedAt: string;
+  status: RelayedTxStatus;
+  ledger: number | null;
+  finalizedAt: string | null;
+  contractError?: ContractErrorInfo;
 }
 
 export class BoundedLru<K, V> {
@@ -545,6 +552,10 @@ export class TxRelay {
         hash,
         function: validated.functionName,
         submittedAt: existing?.submittedAt ?? new Date().toISOString(),
+        status: existing?.status ?? 'PENDING',
+        ledger: existing?.ledger ?? null,
+        finalizedAt: existing?.finalizedAt ?? null,
+        ...(existing?.contractError ? { contractError: existing.contractError } : {}),
       });
     };
 
@@ -699,6 +710,21 @@ export class TxRelay {
       }
     }
 
+    if (cached && (status === 'SUCCESS' || status === 'FAILED')) {
+      const updated: RelayedTxEntry = {
+        hash: cached.hash,
+        function: cached.function,
+        submittedAt: cached.submittedAt,
+        status,
+        ledger,
+        finalizedAt: cached.finalizedAt ?? new Date().toISOString(),
+      };
+      if (status === 'FAILED' && response.contractError) {
+        updated.contractError = response.contractError;
+      }
+      this.cache.set(normalizedHash, updated);
+    }
+
     return response;
   }
 
@@ -757,7 +783,7 @@ export class TxRelay {
     }
   }
 
-  listRecent(limitRaw?: unknown): RelayedTxEntry[] {
+  listRecent(limitRaw?: unknown, statusRaw?: unknown): RelayedTxEntry[] {
     let limit = 20;
     if (limitRaw !== undefined && limitRaw !== '') {
       const n = Number(limitRaw);
@@ -770,6 +796,24 @@ export class TxRelay {
       }
       limit = n;
     }
-    return this.cache.valuesMostRecentFirst(limit);
+
+    let statusFilter: RelayedTxStatus | undefined;
+    if (statusRaw !== undefined && statusRaw !== '') {
+      if (
+        typeof statusRaw !== 'string' ||
+        !RELAYED_TX_STATUSES.includes(statusRaw as RelayedTxStatus)
+      ) {
+        throw new HttpError(
+          400,
+          'invalid_status',
+          `status must be one of: ${RELAYED_TX_STATUSES.join(', ')}`,
+        );
+      }
+      statusFilter = statusRaw as RelayedTxStatus;
+    }
+
+    const all = this.cache.valuesMostRecentFirst();
+    const filtered = statusFilter ? all.filter((entry) => entry.status === statusFilter) : all;
+    return filtered.slice(0, limit);
   }
 }

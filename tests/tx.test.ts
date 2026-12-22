@@ -627,6 +627,9 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         hash,
         function: 'create_contract',
         submittedAt: '2026-01-01T00:00:00.000Z',
+        status: 'PENDING',
+        ledger: null,
+        finalizedAt: null,
       });
 
       const pendingResp: rpc.Api.GetMissingTransactionResponse = {
@@ -690,6 +693,9 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         hash,
         function: 'deposit_funds',
         submittedAt: '2026-01-01T00:00:00.000Z',
+        status: 'PENDING',
+        ledger: null,
+        finalizedAt: null,
       });
 
       mockRpc.getTransaction.mockResolvedValue({
@@ -810,6 +816,169 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       expect(lru.has('b')).toBe(false);
       expect(lru.has('a')).toBe(true);
       expect(lru.has('c')).toBe(true);
+    });
+
+    it('tracks final status, ledger, finalizedAt, contractError and supports ?status= filtering', async () => {
+      const mockRpc: jest.Mocked<RpcClient> = {
+        sendTransaction: jest.fn(),
+        getTransaction: jest.fn(),
+      };
+      const relay = new TxRelay({ rpcClient: mockRpc, cacheMax: 10 });
+      const app = createApp(new EscrowStore(), relay);
+
+      // 1. Submit 3 transactions: one stays PENDING, one becomes SUCCESS, one becomes FAILED
+      const txPending = buildSignedEscrowTx({ fn: 'create_contract' });
+      const txSuccess = buildSignedEscrowTx({ fn: 'deposit_funds' });
+      const txFailed = buildSignedEscrowTx({ fn: 'release_milestone' });
+
+      for (const tx of [txPending, txSuccess, txFailed]) {
+        mockRpc.sendTransaction.mockResolvedValueOnce({
+          status: 'PENDING',
+          hash: tx.hash,
+          latestLedger: 1000,
+          latestLedgerCloseTime: 1700001000,
+        });
+        await request(app).post('/api/v1/tx/submit').send({ xdr: tx.xdr }).expect(202);
+      }
+
+      // Initially all 3 are PENDING with null ledger and finalizedAt
+      const initialList = await request(app).get('/api/v1/tx').expect(200);
+      expect(initialList.body.data).toHaveLength(3);
+      for (const entry of initialList.body.data) {
+        expect(entry.status).toBe('PENDING');
+        expect(entry.ledger).toBeNull();
+        expect(entry.finalizedAt).toBeNull();
+        expect(entry.contractError).toBeUndefined();
+      }
+
+      // 2. Lookup SUCCESS status -> updates cache with status SUCCESS, ledger, finalizedAt
+      mockRpc.getTransaction.mockResolvedValueOnce({
+        status: rpc.Api.GetTransactionStatus.SUCCESS,
+        txHash: txSuccess.hash,
+        ledger: 1005,
+        createdAt: 1700001010,
+        applicationOrder: 1,
+        feeBump: false,
+        envelopeXdr: {} as xdr.TransactionEnvelope,
+        resultXdr: {} as xdr.TransactionResult,
+        resultMetaXdr: {} as xdr.TransactionMeta,
+        returnValue: nativeToScVal(1n, { type: 'u64' }),
+        latestLedger: 1005,
+        latestLedgerCloseTime: 1700001010,
+        oldestLedger: 1,
+        oldestLedgerCloseTime: 1699990000,
+      });
+      await request(app).get(`/api/v1/tx/${txSuccess.hash}`).expect(200);
+
+      // 3. Lookup FAILED status -> updates cache with status FAILED, ledger, finalizedAt, contractError
+      mockRpc.getTransaction.mockResolvedValueOnce({
+        status: rpc.Api.GetTransactionStatus.FAILED,
+        txHash: txFailed.hash,
+        ledger: 1006,
+        createdAt: 1700001015,
+        applicationOrder: 1,
+        feeBump: false,
+        envelopeXdr: {} as xdr.TransactionEnvelope,
+        resultXdr: {} as xdr.TransactionResult,
+        resultMetaXdr: {} as xdr.TransactionMeta,
+        returnValue: xdr.ScVal.scvError(xdr.ScError.sceContract(9)),
+        latestLedger: 1006,
+        latestLedgerCloseTime: 1700001015,
+        oldestLedger: 1,
+        oldestLedgerCloseTime: 1699990000,
+      } as unknown as rpc.Api.GetTransactionResponse);
+      await request(app).get(`/api/v1/tx/${txFailed.hash}`).expect(200);
+
+      // Verify GET /api/v1/tx reflects updated statuses
+      const allList = await request(app).get('/api/v1/tx').expect(200);
+      const byHash = new Map<string, any>(allList.body.data.map((e: any) => [e.hash, e]));
+
+      expect(byHash.get(txPending.hash)).toMatchObject({
+        hash: txPending.hash,
+        function: 'create_contract',
+        status: 'PENDING',
+        ledger: null,
+        finalizedAt: null,
+      });
+
+      expect(byHash.get(txSuccess.hash)).toMatchObject({
+        hash: txSuccess.hash,
+        function: 'deposit_funds',
+        status: 'SUCCESS',
+        ledger: 1005,
+      });
+      expect(typeof byHash.get(txSuccess.hash).finalizedAt).toBe('string');
+
+      expect(byHash.get(txFailed.hash)).toMatchObject({
+        hash: txFailed.hash,
+        function: 'release_milestone',
+        status: 'FAILED',
+        ledger: 1006,
+        contractError: { name: 'OverFunded', code: 9 },
+      });
+      expect(typeof byHash.get(txFailed.hash).finalizedAt).toBe('string');
+
+      // Verify ?status= filtering
+      const failedOnly = await request(app).get('/api/v1/tx?status=FAILED').expect(200);
+      expect(failedOnly.body.data).toHaveLength(1);
+      expect(failedOnly.body.data[0].hash).toBe(txFailed.hash);
+
+      const successOnly = await request(app).get('/api/v1/tx?status=SUCCESS').expect(200);
+      expect(successOnly.body.data).toHaveLength(1);
+      expect(successOnly.body.data[0].hash).toBe(txSuccess.hash);
+
+      const pendingOnly = await request(app).get('/api/v1/tx?status=PENDING').expect(200);
+      expect(pendingOnly.body.data).toHaveLength(1);
+      expect(pendingOnly.body.data[0].hash).toBe(txPending.hash);
+
+      // Invalid status returns 400
+      const invalidStatus = await request(app).get('/api/v1/tx?status=INVALID').expect(400);
+      expect(invalidStatus.body.error).toBe('invalid_status');
+    });
+
+    it('updates cache when DUPLICATE submit resolves to a final status', async () => {
+      const mockRpc: jest.Mocked<RpcClient> = {
+        sendTransaction: jest.fn(),
+        getTransaction: jest.fn(),
+      };
+      const relay = new TxRelay({ rpcClient: mockRpc });
+      const app = createApp(new EscrowStore(), relay);
+
+      const { xdr: txXdr, hash } = buildSignedEscrowTx({ fn: 'create_contract' });
+      mockRpc.sendTransaction.mockResolvedValueOnce({
+        status: 'DUPLICATE',
+        hash,
+        latestLedger: 1100,
+        latestLedgerCloseTime: 1700002000,
+      });
+      mockRpc.getTransaction.mockResolvedValueOnce({
+        status: rpc.Api.GetTransactionStatus.SUCCESS,
+        txHash: hash,
+        ledger: 1100,
+        createdAt: 1700002000,
+        applicationOrder: 1,
+        feeBump: false,
+        envelopeXdr: {} as xdr.TransactionEnvelope,
+        resultXdr: {} as xdr.TransactionResult,
+        resultMetaXdr: {} as xdr.TransactionMeta,
+        returnValue: nativeToScVal(5n, { type: 'u64' }),
+        latestLedger: 1100,
+        latestLedgerCloseTime: 1700002000,
+        oldestLedger: 1,
+        oldestLedgerCloseTime: 1699990000,
+      });
+
+      await request(app).post('/api/v1/tx/submit').send({ xdr: txXdr }).expect(200);
+
+      const list = await request(app).get('/api/v1/tx?status=SUCCESS').expect(200);
+      expect(list.body.data).toHaveLength(1);
+      expect(list.body.data[0]).toMatchObject({
+        hash,
+        function: 'create_contract',
+        status: 'SUCCESS',
+        ledger: 1100,
+      });
+      expect(typeof list.body.data[0].finalizedAt).toBe('string');
     });
   });
 

@@ -309,6 +309,13 @@ const spec = {
             description: 'Maximum number of recent transactions to return (default 20)',
             schema: { type: 'integer', minimum: 1, maximum: config.txCacheMax, default: 20 },
           },
+          {
+            name: 'status',
+            in: 'query',
+            required: false,
+            description: 'Filter by transaction status',
+            schema: { type: 'string', enum: ['PENDING', 'SUCCESS', 'FAILED'] },
+          },
         ],
         responses: {
           200: {
@@ -322,7 +329,7 @@ const spec = {
             }),
           },
           400: {
-            description: 'Invalid limit parameter',
+            description: 'Invalid limit or status parameter',
             content: json({ $ref: '#/components/schemas/ErrorResponse' }),
           },
         },
@@ -1974,11 +1981,15 @@ const spec = {
       },
       RelayedTransaction: {
         type: 'object',
-        required: ['hash', 'function', 'submittedAt'],
+        required: ['hash', 'function', 'submittedAt', 'status', 'ledger', 'finalizedAt'],
         properties: {
           hash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
           function: { type: 'string' },
           submittedAt: { type: 'string', format: 'date-time' },
+          status: { type: 'string', enum: ['PENDING', 'SUCCESS', 'FAILED'] },
+          ledger: { type: 'integer', nullable: true },
+          finalizedAt: { type: 'string', format: 'date-time', nullable: true },
+          contractError: { $ref: '#/components/schemas/ContractError' },
         },
       },
       ContractError: {
