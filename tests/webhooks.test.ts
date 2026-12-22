@@ -1250,6 +1250,88 @@ describe('persisted due queue retry runner (Issue #1716)', () => {
     expect(bodies[1]).toBe(bodies[0]);
     expect(Buffer.from(bodies[1], 'utf8')).toEqual(Buffer.from(bodies[0], 'utf8'));
   });
+
+  it('marks a due retry failed without sending when its subscription is inactive', async () => {
+    const client = jest.fn(async () => ({ statusCode: 500 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => 10_000,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', {});
+    await waitFor(() => client.mock.calls.length === 1);
+    const pending = manager.history(created.subscription.id)[0];
+    await manager.update(created.subscription.id, { active: false });
+
+    const result = await manager.processDue(new Date(pending.nextAttemptAt!).getTime());
+    expect(result).toEqual({ processed: 1, succeeded: 0, failed: 1 });
+    expect(client).toHaveBeenCalledTimes(1);
+    expect(manager.history(created.subscription.id)[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      lastError: 'subscription_inactive',
+      nextAttemptAt: null,
+    });
+  });
+
+  it('marks a due retry failed without sending when its subscription is missing', async () => {
+    const client = jest.fn(async () => ({ statusCode: 500 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => 10_000,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', {});
+    await waitFor(() => client.mock.calls.length === 1);
+    const pending = manager.history(created.subscription.id)[0];
+    const internals = manager as unknown as {
+      subscriptions: Map<string, unknown>;
+      deliveries: Map<string, { status: string; lastError?: string; nextAttemptAt?: string | null }>;
+    };
+    internals.subscriptions.delete(created.subscription.id);
+
+    const result = await manager.processDue(new Date(pending.nextAttemptAt!).getTime());
+    expect(result).toEqual({ processed: 1, succeeded: 0, failed: 1 });
+    expect(client).toHaveBeenCalledTimes(1);
+    expect(internals.deliveries.get(pending.id)).toMatchObject({
+      status: 'failed',
+      lastError: 'subscription_inactive',
+      nextAttemptAt: null,
+    });
+  });
+
+  it('removes a subscription deliveries and payloads from memory', async () => {
+    const client = jest.fn(async () => ({ statusCode: 500 }));
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, {
+      httpClient: client,
+      queueRetriesOnly: true,
+      random: () => 0.5,
+      now: () => 10_000,
+    });
+    const created = await manager.create({ url: 'http://localhost:12345/hook', events: ['*'] });
+    events.emit('contract.created', {});
+    await waitFor(() => client.mock.calls.length === 1);
+    const deliveryId = manager.history(created.subscription.id)[0].id;
+    const internals = manager as unknown as {
+      deliveries: Map<string, unknown>;
+      deliveriesBySubscription: Map<string, unknown[]>;
+      payloads: Map<string, string>;
+    };
+
+    manager.remove(created.subscription.id);
+
+    expect(internals.deliveries.has(deliveryId)).toBe(false);
+    expect(internals.deliveriesBySubscription.has(created.subscription.id)).toBe(false);
+    expect(internals.payloads.has(deliveryId)).toBe(false);
+    await expect(manager.processDue(60_000)).resolves.toEqual({ processed: 0, succeeded: 0, failed: 0 });
+  });
 });
 
 describe('webhook sequence numbers and ordered delivery', () => {

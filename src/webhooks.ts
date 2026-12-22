@@ -472,6 +472,17 @@ export class WebhookManager {
   remove(id: string): { id: string; deleted: true } {
     this.require(id);
     this.subscriptions.delete(id);
+    const deliveries = this.deliveriesBySubscription.get(id) ?? [];
+    for (const delivery of deliveries) {
+      this.deliveries.delete(delivery.id);
+      this.payloads.delete(delivery.id);
+    }
+    this.deliveriesBySubscription.delete(id);
+    return { id, deleted: true };
+  }
+  remove(id: string): { id: string; deleted: true } {
+    this.require(id);
+    this.subscriptions.delete(id);
     this.orderedQueues.delete(id);
     this.sequences.delete(id);
     return { id, deleted: true };
@@ -800,6 +811,16 @@ export class WebhookManager {
     let failed = 0;
     let timedOut = false;
     const subscriptionsToDrain = new Set<string>();
+
+      const subscription = this.subscriptions.get(record.subscriptionId);
+      if (!subscription || !subscription.active) {
+        record.status = 'failed';
+        record.lastError = 'subscription_inactive';
+        record.nextAttemptAt = null;
+        record.updatedAt = new Date(this.now()).toISOString();
+        failed += 1;
+        continue;
+      }
 
     const deliverOne = async (record: WebhookDeliveryRecord): Promise<void> => {
       const body = this.payloads.get(record.id);
