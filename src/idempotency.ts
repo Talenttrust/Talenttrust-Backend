@@ -93,9 +93,28 @@ const KEY_RE = /^[\x20-\x7e]{1,255}$/;
 /** Response headers stored with the response and restored verbatim on replay (matched case-insensitively). */
 const REPLAY_HEADERS = ['location', 'etag', 'receipt'];
 
-const principalOf = (req: Request, opts: IdempotencyOptions): string | null => {
+export interface PrincipalOptions {
+  authSecret?: string;
+  now?: () => number;
+  apiKeys?: ParsedApiKeys;
+  apiKeyClock?: () => number;
+}
+
+export function principalOf(req: Request, opts: PrincipalOptions = {}): string | null {
   const id = (req as Request & { user?: { id?: unknown } }).user?.id;
   if (id !== undefined && id !== null) return String(id);
+
+  if (opts.apiKeys) {
+    const rawKey = extractApiKeyFromHeaders(req.headers as Record<string, string | string[] | undefined>);
+    if (rawKey) {
+      try {
+        const matched = matchApiKey(opts.apiKeys, rawKey, opts.apiKeyClock);
+        if (matched && matched.status === 'valid') return `api-key:${matched.key.id}`;
+      } catch {
+        // An unrecognized key remains anonymous; route middleware handles auth.
+      }
+    }
+  }
 
   const authorization = req.headers.authorization;
   if (opts.authSecret && typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
@@ -107,25 +126,11 @@ const principalOf = (req: Request, opts: IdempotencyOptions): string | null => {
     }
   }
 
-  if (opts.apiKeys) {
-    const rawKey = extractApiKeyFromHeaders(req.headers as Record<string, string | string[] | undefined>);
-    if (rawKey) {
-      try {
-        const matched = matchApiKey(opts.apiKeys, rawKey);
-        if (matched && matched.status === 'valid') return `api-key:${matched.key.id}`;
-      } catch {
-        // An unrecognized key remains anonymous; route middleware handles auth.
-      }
-    }
-  }
   return null;
-};
+}
 
-export interface IdempotencyOptions {
+export interface IdempotencyOptions extends PrincipalOptions {
   required?: boolean;
-  authSecret?: string;
-  now?: () => number;
-  apiKeys?: ParsedApiKeys;
 }
 
 const pickHeaders = (res: Response) => {
@@ -204,7 +209,7 @@ export function idempotency(store: IdempotencyStore, opts: IdempotencyOptions = 
                 // Snapshot: handlers return live store objects that later requests mutate.
                 body: JSON.parse(JSON.stringify(payload ?? null)),
                 headers: pickHeaders(res),
-                createdAt: Date.now(),
+                createdAt: opts.now ? opts.now() : Date.now(),
               }
             : undefined; // 5xx: release the key so the client can retry
         void (async () => {
@@ -234,7 +239,7 @@ export function idempotency(store: IdempotencyStore, opts: IdempotencyOptions = 
                 body: null,
                 noBody: true,
                 headers: pickHeaders(res),
-                createdAt: Date.now(),
+                createdAt: opts.now ? opts.now() : Date.now(),
               }
             : undefined;
         void (async () => {

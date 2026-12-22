@@ -153,3 +153,12 @@ function valueToString(value: number): string {
 export function createRegistry(): Registry {
   return new Registry();
 }
+
+/** Counter for rate-limit store failures whose requests were allowed through (fail-open). */
+export function createRateLimitStoreErrorsCounter(registry: Registry): Counter {
+  return registry.counter(
+    'rate_limit_store_errors_total',
+    'Total number of rate-limit store failures (requests failed open)',
+    ['policy'],
+  );
+}
