@@ -2,7 +2,8 @@ import express, { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { z, ZodTypeAny } from 'zod';
 import { validate, ValidationDetail } from '../src/validation/middleware';
-import { HttpError } from '../src/store';
+import { EscrowStore, HttpError } from '../src/store';
+import { createApp } from '../src/app';
 
 function buildApp(
   schemas: { params?: ZodTypeAny; query?: ZodTypeAny; body?: ZodTypeAny },
@@ -259,5 +260,111 @@ describe('validate() middleware error-code precedence', () => {
         body: { amount: 150, title: 'Design milestone' },
       });
     });
+  });
+});
+
+describe('contract edit, extend-deadline, review, and link request body schemas', () => {
+  const createContract = async (app: express.Express) => {
+    const res = await request(app)
+      .post('/api/v1/contracts')
+      .send({ client: 'GA', freelancer: 'GB', milestones: [100] })
+      .expect(201);
+    return res.body.id as number;
+  };
+
+  it('rejects unknown fields with 400 validation_failed and details on all four routes', async () => {
+    const app = createApp(new EscrowStore());
+    const id = await createContract(app);
+
+    const patchRes = await request(app)
+      .patch(`/api/v1/contracts/${id}`)
+      .send({ client: 'GA', title: 'Updated', extra: true });
+    expect(patchRes.status).toBe(400);
+    expect(patchRes.body.error).toBe('validation_failed');
+    expect(Array.isArray(patchRes.body.details)).toBe(true);
+    expect(patchRes.body.details.length).toBeGreaterThan(0);
+
+    const extendRes = await request(app)
+      .post(`/api/v1/contracts/${id}/extend-deadline`)
+      .send({ client: 'GA', fundingDeadline: '2027-01-01T00:00:00Z', extra: true });
+    expect(extendRes.status).toBe(400);
+    expect(extendRes.body.error).toBe('validation_failed');
+    expect(Array.isArray(extendRes.body.details)).toBe(true);
+    expect(extendRes.body.details.length).toBeGreaterThan(0);
+
+    const reviewRes = await request(app)
+      .post(`/api/v1/contracts/${id}/reviews`)
+      .send({ reviewer: 'GA', rating: 5, extra: true });
+    expect(reviewRes.status).toBe(400);
+    expect(reviewRes.body.error).toBe('validation_failed');
+    expect(Array.isArray(reviewRes.body.details)).toBe(true);
+    expect(reviewRes.body.details.length).toBeGreaterThan(0);
+
+    const linkRes = await request(app)
+      .post(`/api/v1/contracts/${id}/link`)
+      .send({ escrowId: 'escrow-1', extra: true });
+    expect(linkRes.status).toBe(400);
+    expect(linkRes.body.error).toBe('validation_failed');
+    expect(Array.isArray(linkRes.body.details)).toBe(true);
+    expect(linkRes.body.details.length).toBeGreaterThan(0);
+  });
+
+  it('validates field constraints on all four routes with 400 validation_failed and details', async () => {
+    const app = createApp(new EscrowStore());
+    const id = await createContract(app);
+
+    const patchRes = await request(app)
+      .patch(`/api/v1/contracts/${id}`)
+      .send({ client: 'GA', title: 'x'.repeat(121) });
+    expect(patchRes.status).toBe(400);
+    expect(patchRes.body.error).toBe('validation_failed');
+    expect(patchRes.body.details).toEqual([
+      expect.objectContaining({ path: 'body.title', message: expect.any(String) }),
+    ]);
+
+    const extendRes = await request(app)
+      .post(`/api/v1/contracts/${id}/extend-deadline`)
+      .send({ client: 'GA' });
+    expect(extendRes.status).toBe(400);
+    expect(extendRes.body.error).toBe('validation_failed');
+    expect(extendRes.body.details).toEqual([
+      expect.objectContaining({ path: 'body.fundingDeadline', message: expect.any(String) }),
+    ]);
+
+    const reviewRes = await request(app)
+      .post(`/api/v1/contracts/${id}/reviews`)
+      .send({ reviewer: 'GA', rating: 6, comment: 'x'.repeat(1001) });
+    expect(reviewRes.status).toBe(400);
+    expect(reviewRes.body.error).toBe('validation_failed');
+    expect(reviewRes.body.details.map((d: ValidationDetail) => d.path)).toEqual([
+      'body.rating',
+      'body.comment',
+    ]);
+
+    const linkRes = await request(app)
+      .post(`/api/v1/contracts/${id}/link`)
+      .send({ escrowId: '   ' });
+    expect(linkRes.status).toBe(400);
+    expect(linkRes.body.error).toBe('validation_failed');
+    expect(linkRes.body.details).toEqual([
+      expect.objectContaining({ path: 'body.escrowId', message: expect.any(String) }),
+    ]);
+  });
+
+  it('preserves established store error codes for semantic errors (empty_patch, invalid_deadline)', async () => {
+    const app = createApp(new EscrowStore());
+    const id = await createContract(app);
+
+    const emptyPatchRes = await request(app)
+      .patch(`/api/v1/contracts/${id}`)
+      .send({ client: 'GA' });
+    expect(emptyPatchRes.status).toBe(400);
+    expect(emptyPatchRes.body.error).toBe('empty_patch');
+
+    const invalidDeadlineRes = await request(app)
+      .post(`/api/v1/contracts/${id}/extend-deadline`)
+      .send({ client: 'GA', fundingDeadline: 'not-a-date' });
+    expect(invalidDeadlineRes.status).toBe(400);
+    expect(invalidDeadlineRes.body.error).toBe('invalid_deadline');
   });
 });

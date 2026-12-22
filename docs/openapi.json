@@ -2614,20 +2614,21 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "client",
-                  "fundingDeadline"
-                ],
                 "properties": {
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "fundingDeadline": {
                     "type": "string",
                     "format": "date-time",
                     "description": "Later than the current deadline, at most 90 days from now"
                   }
-                }
+                },
+                "required": [
+                  "fundingDeadline"
+                ],
+                "additionalProperties": false
               }
             }
           }
@@ -5195,16 +5196,14 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "client"
-                ],
-                "minProperties": 2,
                 "properties": {
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "title": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120
                   },
                   "milestones": {
                     "minItems": 1,
@@ -5258,7 +5257,8 @@
                       ]
                     }
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -7384,14 +7384,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "reviewer",
-                  "rating"
-                ],
                 "properties": {
                   "reviewer": {
+                    "description": "Client or freelancer address of the contract",
                     "type": "string",
-                    "description": "Client or freelancer address of the contract"
+                    "minLength": 1
                   },
                   "rating": {
                     "type": "integer",
@@ -7399,11 +7396,15 @@
                     "maximum": 5
                   },
                   "comment": {
+                    "description": "Trimmed; control characters rejected",
                     "type": "string",
-                    "maxLength": 1000,
-                    "description": "Trimmed; control characters rejected"
+                    "maxLength": 1000
                   }
-                }
+                },
+                "required": [
+                  "rating"
+                ],
+                "additionalProperties": false
               }
             }
           }
@@ -7526,15 +7527,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "escrowId"
-                ],
                 "properties": {
                   "escrowId": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "On-chain escrow identifier"
                   }
-                }
+                },
+                "required": [
+                  "escrowId"
+                ],
+                "additionalProperties": false
               }
             }
           }

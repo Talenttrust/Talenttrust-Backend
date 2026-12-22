@@ -8,9 +8,13 @@ import { validate } from '../validation/middleware';
 import {
   CancelBody,
   CreateContractBody,
+  CreateReviewBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   MilestoneReleaseParams,
   RateBody,
@@ -287,9 +291,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     router.patch(
       '/contracts/:id',
       requireAuth,
+      v({ params: IdParam, body: EditContractBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.edit(id(req), { ...(req.body ?? {}), client: clientOf(req) }));
+        const updated = audited(req, () => store.edit(Number(req.params.id), { ...req.body, client: clientOf(req) }));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -307,9 +312,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/extend-deadline',
       requireAuth,
+      v({ params: IdParam, body: ExtendDeadlineBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.extendDeadline(id(req), clientOf(req), req.body?.fundingDeadline));
+        const updated = audited(req, () => store.extendDeadline(Number(req.params.id), clientOf(req), req.body.fundingDeadline));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -401,18 +407,20 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/reviews',
       requireAuth,
+      v({ params: IdParam, body: CreateReviewBody }),
       w((req, res) => {
-        const body = req.body ?? {};
+        const body = req.body;
         const caller = callerOf(req);
         if (caller !== undefined && body.reviewer !== undefined && body.reviewer !== caller) {
           throw new HttpError(403, 'forbidden', 'reviewer must match the authenticated address');
         }
-        res.status(201).json(store.createReview(id(req), caller === undefined ? body : { ...body, reviewer: caller }));
+        res.status(201).json(store.createReview(Number(req.params.id), caller === undefined ? body : { ...body, reviewer: caller }));
       }),
     );
     postObjectBody(
       '/contracts/:id/link',
-      w(async (req) => publicContract(await store.linkEscrow(id(req), req.body?.escrowId, chainReader))),
+      v({ params: IdParam, body: LinkEscrowBody }),
+      w(async (req) => publicContract(await store.linkEscrow(Number(req.params.id), req.body.escrowId, chainReader))),
     );
     router.get(
       '/contracts/:id/parity',
