@@ -116,6 +116,9 @@ export class AuditStore {
   private nextSeq = 1;
   private prevHash = '0'.repeat(64); // Genesis hash
   private truncatedBeforeSeq: number | null = null;
+  private verifiedSeq: number | null = null;
+  private verifiedHash: string | null = null;
+  private cachedVerifyResult: VerifyResult | null = null;
   constructor(private readonly maxEntries: number = config.auditMaxEntries) {
     if (!Number.isInteger(maxEntries) || maxEntries < 1) {
       throw new Error(`Invalid audit maxEntries: "${maxEntries}". Must be a positive integer.`);
@@ -164,6 +167,10 @@ export class AuditStore {
         if (!this.truncatedBeforeSeq) {
           this.truncatedBeforeSeq = evicted.seq;
         }
+        if (this.verifiedSeq !== null && evicted.seq >= this.verifiedSeq) {
+          this.verifiedSeq = null;
+          this.verifiedHash = null;
+        }
         this.evictFromContractIndex(evicted);
       }
     } else {
@@ -183,6 +190,8 @@ export class AuditStore {
     if (previous && compareAuditTimeline(previous, fullEntry) > 0) {
       this.unsortedTimeline.add(fullEntry.contractId);
     }
+
+    this.cachedVerifyResult = null;
 
     return fullEntry;
   }
@@ -279,41 +288,71 @@ export class AuditStore {
   }
 
   /**
-   * Verify the integrity of the entire audit chain.
+   * Verify the integrity of the audit chain.
+   * By default, verifies incrementally from the last verified watermark and
+   * caches the result until the next append. Pass `{ full: true }` to force
+   * a complete rehash of all retained entries.
    */
-  verify(): VerifyResult {
+  verify(options?: { full?: boolean }): VerifyResult {
+    const full = options?.full === true;
+
     if (this.count === 0) {
       return { valid: true, entries: 0, truncatedBeforeSeq: this.truncatedBeforeSeq, maxEntries: this.maxEntries };
     }
 
-    // If entries were evicted, start verification from the first retained entry's prevHash
+    if (!full && this.cachedVerifyResult !== null) {
+      return { ...this.cachedVerifyResult };
+    }
+
     const firstEntry = this.ring[this.head] as AuditEntry;
+    const lastEntry = this.ring[(this.head + this.count - 1) % this.maxEntries] as AuditEntry;
+
+    let startIndex = 0;
     let currentHash = this.truncatedBeforeSeq ? firstEntry.prevHash : '0'.repeat(64);
 
-    for (let i = 0; i < this.count; i++) {
+    if (
+      !full &&
+      this.verifiedSeq !== null &&
+      this.verifiedHash !== null &&
+      this.verifiedSeq >= firstEntry.seq &&
+      this.verifiedSeq <= lastEntry.seq
+    ) {
+      startIndex = this.verifiedSeq - firstEntry.seq + 1;
+      currentHash = this.verifiedHash;
+    }
+
+    for (let i = startIndex; i < this.count; i++) {
       const entry = this.ring[(this.head + i) % this.maxEntries] as AuditEntry;
       const { hash, ...withoutHash } = entry;
       const expectedHash = computeEntryHash({ ...withoutHash, prevHash: currentHash });
 
       if (hash !== expectedHash) {
-        return {
+        this.verifiedSeq = null;
+        this.verifiedHash = null;
+        const result: VerifyResult = {
           valid: false,
           entries: this.count,
           truncatedBeforeSeq: this.truncatedBeforeSeq,
           maxEntries: this.maxEntries,
           brokenAt: entry.seq,
         };
+        this.cachedVerifyResult = result;
+        return { ...result };
       }
 
       currentHash = hash;
     }
 
-    return {
+    this.verifiedSeq = lastEntry.seq;
+    this.verifiedHash = currentHash;
+    const result: VerifyResult = {
       valid: true,
       entries: this.count,
       truncatedBeforeSeq: this.truncatedBeforeSeq,
       maxEntries: this.maxEntries,
     };
+    this.cachedVerifyResult = result;
+    return { ...result };
   }
 
   /**
@@ -321,6 +360,10 @@ export class AuditStore {
    */
   getTruncatedBeforeSeq(): number | null {
     return this.truncatedBeforeSeq;
+  }
+
+  getMaxEntries(): number {
+    return this.maxEntries;
   }
 
   /**
@@ -344,7 +387,8 @@ export class AuditStore {
    */
   loadSnapshot(snapshot: AuditSnapshot): void {
     const entries = structuredClone(snapshot.entries);
-    const retained = entries.length > this.maxEntries ? entries.slice(-this.maxEntries) : entries;
+    const droppedCount = Math.max(0, entries.length - this.maxEntries);
+    const retained = droppedCount > 0 ? entries.slice(-this.maxEntries) : entries;
     this.ring = new Array<AuditEntry | undefined>(this.maxEntries);
     this.head = 0;
     this.count = retained.length;
@@ -366,7 +410,15 @@ export class AuditStore {
     }
     this.nextSeq = snapshot.nextSeq;
     this.prevHash = snapshot.prevHash;
-    this.truncatedBeforeSeq = snapshot.truncatedBeforeSeq;
+    this.truncatedBeforeSeq =
+      droppedCount > 0
+        ? snapshot.truncatedBeforeSeq === null
+          ? entries[0].seq
+          : Math.min(snapshot.truncatedBeforeSeq, entries[0].seq)
+        : snapshot.truncatedBeforeSeq;
+    this.verifiedSeq = null;
+    this.verifiedHash = null;
+    this.cachedVerifyResult = null;
   }
 
   /**
@@ -380,6 +432,9 @@ export class AuditStore {
     const entry = this.ring[(this.head + offset) % this.maxEntries];
     if (entry && entry.seq === seq) {
       mutation(entry);
+      this.verifiedSeq = null;
+      this.verifiedHash = null;
+      this.cachedVerifyResult = null;
     }
   }
 }

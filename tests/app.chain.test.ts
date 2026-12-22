@@ -40,6 +40,38 @@ describe('GET /api/v1/chain', () => {
     expect(res.body.onChain).toEqual(snapshot());
   });
 
+  it('returns explorer null when the network has no stellar.expert explorer', async () => {
+    const original = process.env.STELLAR_NETWORK;
+    process.env.STELLAR_NETWORK = 'local';
+    try {
+      const reader = fakeReader();
+      const app = createApp({ store: new EscrowStore(), chainStatusReader: reader });
+
+      const res = await request(app).get('/api/v1/chain');
+      expect(res.status).toBe(200);
+      expect(res.body.explorer).toBeNull();
+    } finally {
+      if (original === undefined) delete process.env.STELLAR_NETWORK;
+      else process.env.STELLAR_NETWORK = original;
+    }
+  });
+
+  it('maps mainnet to the public explorer segment', async () => {
+    const original = process.env.STELLAR_NETWORK;
+    process.env.STELLAR_NETWORK = 'mainnet';
+    try {
+      const reader = fakeReader();
+      const app = createApp({ store: new EscrowStore(), chainStatusReader: reader });
+
+      const res = await request(app).get('/api/v1/chain');
+      expect(res.status).toBe(200);
+      expect(res.body.explorer).toContain('/explorer/public/contract/');
+    } finally {
+      if (original === undefined) delete process.env.STELLAR_NETWORK;
+      else process.env.STELLAR_NETWORK = original;
+    }
+  });
+
   it('passes refresh=true through to the reader', async () => {
     const reader = fakeReader();
     const app = createApp({ store: new EscrowStore(), chainStatusReader: reader });

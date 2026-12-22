@@ -142,6 +142,8 @@ export const ERRORS = {
   precondition_failed: { status: 412, title: 'Precondition failed', detail: 'If-Match does not match the current ETag' },
   precondition_required: { status: 428, title: 'Precondition required', detail: 'If-Match header is required' },
   invalid_receipt: { status: 400, title: 'Invalid receipt', detail: 'receipt must be a non-empty JWS string' },
+  // Templates
+  template_limit_reached: { status: 409, title: 'Template limit reached', detail: 'Owner has reached the maximum number of templates' },
 } as const satisfies Record<string, ErrorEntry>;
 
 export type ErrorKey = keyof typeof ERRORS;
