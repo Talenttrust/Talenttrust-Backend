@@ -391,29 +391,6 @@ export class ChainReadCache {
   }
 }
 
-export class ChainRateLimiter {
-  private readonly clients = new Map<string, { windowStarted: number; count: number }>();
-
-  constructor(
-    private readonly maxRequests = 60,
-    private readonly windowMs = 60_000,
-    private readonly maxClients = 1024,
-  ) {}
-
-  allow(key: string): boolean {
-    const now = Date.now();
-    const current = this.clients.get(key);
-    if (!current || now - current.windowStarted >= this.windowMs) {
-      while (this.clients.size >= this.maxClients) this.clients.delete(this.clients.keys().next().value as string);
-      this.clients.set(key, { windowStarted: now, count: 1 });
-      return true;
-    }
-    if (current.count >= this.maxRequests) return false;
-    current.count += 1;
-    return true;
-  }
-}
-
 export const chainIdParam = (raw: string): bigint => {
   if (!/^[1-9]\d*$/.test(raw)) throw new HttpError(400, 'invalid_chain_id', 'chainId must be a positive u64');
   const value = BigInt(raw);
@@ -494,6 +471,7 @@ export const rootApiInfo = {
         'GET  /errors/:code',
         'GET  /metrics',
         'GET  /.well-known/talenttrust-receipts.json',
+        'GET  /',
         'GET  /api/v1/chain',
         'GET  /api/v1/chain/contracts/:chainId',
         'GET  /api/v1/chain/reputation/:address',
@@ -547,5 +525,11 @@ export const rootApiInfo = {
         'GET/POST /api/cron/index-events',
         'GET  /api/v1/chain/events',
         'GET  /api/v1/chain/indexer',
+        'POST /api/v1/auth/logout',
+        'GET  /api/v1/contracts/:id/stream',
+        'GET  /api/v1/contracts/:id/timeline',
+        'POST /api/v1/webhook-subscriptions/:id/deliveries/:deliveryId/redeliver',
+        'GET/POST /api/cron/reconcile-parity',
+        'GET/POST /api/cron/deliver-webhooks',
       ],
 };
