@@ -123,7 +123,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       sendTransaction: jest.fn(),
       getTransaction: jest.fn(),
     };
-    const app = createApp(new EscrowStore(), new TxRelay({ rpcClient: mockRpc }));
+    const app = createApp({ store: new EscrowStore(), txRelay: new TxRelay({ rpcClient: mockRpc }) });
 
     beforeEach(() => {
       mockRpc.sendTransaction.mockReset();
@@ -277,7 +277,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         getTransaction: jest.fn(),
       };
       relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 7 });
-      app = createApp(new EscrowStore(), relay);
+      app = createApp({ store: new EscrowStore(), txRelay: relay });
     });
 
     it('handles sendTransaction PENDING -> 202 { hash, status: PENDING }', async () => {
@@ -756,7 +756,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
         getTransaction: jest.fn(),
       };
       const relay = new TxRelay({ rpcClient: mockRpc, cacheMax: 3 });
-      const app = createApp(new EscrowStore(), relay);
+      const app = createApp({ store: new EscrowStore(), txRelay: relay });
 
       const hashes: string[] = [];
       const fns: Array<(typeof ESCROW_MUTATING_FUNCTIONS)[number]> = [
@@ -815,7 +815,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
 
   describe('OpenAPI documentation for transaction routes', () => {
     it('documents /api/v1/tx/submit, /api/v1/tx, and /api/v1/tx/{hash} in /openapi.json', async () => {
-      const app = createApp(new EscrowStore());
+      const app = createApp({ store: new EscrowStore() });
       const res = await request(app).get('/openapi.json').expect(200);
       expect(res.body.openapi).toBe('3.0.3');
       expect(res.body.paths['/api/v1/tx/submit']?.post).toBeDefined();
@@ -835,7 +835,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 5 });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)
@@ -855,7 +855,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc, retryAfterSeconds: 5 });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const fakeHash = 'a'.repeat(64);
       const res = await request(app)
@@ -874,7 +874,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)
@@ -893,7 +893,7 @@ describe('Transaction relay & status tracking (/api/v1/tx)', () => {
       };
       const relay = new TxRelay({ rpcClient: mockRpc });
       const store = new EscrowStore();
-      const app = createApp(store, relay);
+      const app = createApp({ store, txRelay: relay });
 
       const { xdr: validXdr } = buildSignedEscrowTx();
       const res = await request(app)

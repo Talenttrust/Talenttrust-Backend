@@ -43,8 +43,9 @@ if (require.main === module) {
   // The poller and the API share one event store, so indexed events are served by /api/v1/chain/events.
   const eventStore = new InMemoryEventStore();
   const indexer = new EventIndexer(eventStore);
-  startServer({ app: createApp(undefined, eventStore, indexer), port, timeouts, shutdownGraceMs });
+  startServer({ app: createApp({ eventStore, eventIndexer: indexer }), port, timeouts, shutdownGraceMs });
   startServer({
+    app: createApp({ store, eventStore, eventIndexer: indexer }),
     app: createApp({ store, webhooks }, eventStore, indexer),
     port,
     onShutdown: snapshotController ? () => snapshotController.stop() : undefined,

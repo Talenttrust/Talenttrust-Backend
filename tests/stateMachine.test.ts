@@ -50,7 +50,7 @@ function fixture(status: ContractStatus = 'Created') {
       break;
   }
   expect(store.get(c.id).status).toBe(status);
-  return { store, id: c.id, app: createApp(store) };
+  return { store, id: c.id, app: createApp({ store }) };
 }
 
 /** Run `action` with the same arguments discovery probed with. */
@@ -124,7 +124,7 @@ describe('state machine and action discovery', () => {
   });
 
   test('seeded contract lists remaining release indexes and blocks further funding', async () => {
-    const app = createApp(new EscrowStore().seed());
+    const app = createApp({ store: new EscrowStore().seed() });
     const { body } = await request(app)
       .get('/api/v1/contracts/1/actions')
       .query({ as: CLIENT })
@@ -168,7 +168,7 @@ describe('state machine and action discovery', () => {
   test('reports exact remaining capacity for large integer amounts', async () => {
     const store = new EscrowStore();
     const c = store.create({ client: 'GC', freelancer: 'GF', milestones: ['900719925474099312345'] });
-    const { body } = await request(createApp(store)).get(`/api/v1/contracts/${c.id}/actions`).expect(200);
+    const { body } = await request(createApp({ store })).get(`/api/v1/contracts/${c.id}/actions`).expect(200);
     expect(body.actions.find((a: AllowedAction) => a.action === 'deposit').params.maxDeposit).toBe('900719925474099312345');
     store.deposit(c.id, '900719925474099312345');
     expect(store.get(c.id).status).toBe('Funded');

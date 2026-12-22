@@ -4,7 +4,7 @@ import { EscrowStore, HttpError } from '../src/store';
 import { ERRORS, ErrorKey } from '../src/errors';
 
 describe('Error catalog', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('every catalog entry has a unique code and a valid status', () => {
     const codes = new Set<string>();

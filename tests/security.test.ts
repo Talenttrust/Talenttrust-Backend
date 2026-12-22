@@ -7,7 +7,7 @@ import { normalizeOrigin, parseOrigins } from '../src/cors';
 import { bearerToken, secureEqual } from '../src/utils/secureCompare';
 
 const ALLOWED = 'https://allowed.example';
-const app = createApp(new EscrowStore(), [ALLOWED, 'http://localhost:3000']);
+const app = createApp({ store: new EscrowStore(), corsOrigins: [ALLOWED, 'http://localhost:3000'] });
 
 const sha256Source = (source: string) => `'sha256-${createHash('sha256').update(source, 'utf8').digest('base64')}'`;
 

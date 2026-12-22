@@ -21,7 +21,7 @@ const EXPECTED_ENDPOINTS = [
 ];
 
 describe('method handling', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('returns 405 with Allow: POST for GET on the deposit route', async () => {
     const res = await request(app).get('/api/v1/contracts/1/deposit').expect(405);
@@ -75,7 +75,7 @@ describe('method handling', () => {
 });
 
 describe('OpenAPI method responses', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('documents 405 on every path operation using a shared component', async () => {
     const spec = await request(app).get('/openapi.json').expect(200);

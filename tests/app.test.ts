@@ -18,7 +18,7 @@ function seededStore(n: number): EscrowStore {
 }
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('serves health and root', async () => {
     const h = await request(app).get('/health');
@@ -38,7 +38,7 @@ describe('TalentTrust API', () => {
   it('serves a merged contract timeline with stable signed pagination and safe payloads', async () => {
     const store = new EscrowStore();
     const eventStore = new InMemoryEventStore();
-    const app = createApp(store, eventStore);
+    const app = createApp({ store, eventStore });
     const linked = store.create({
       title: 'Linked engagement',
       client: 'G_TIMELINE_CLIENT',
@@ -406,7 +406,7 @@ describe('sparse fieldsets (?fields=)', () => {
     freelancer: 'GB',
     milestones: [{ title: 'Phase 1', amount: 100 }, { title: 'Phase 2', amount: 200 }],
   });
-  const app = createApp(store);
+  const app = createApp({ store });
 
   it('GET /contracts returns only requested fields (id always included)', async () => {
     const res = await request(app).get('/api/v1/contracts?fields=title,status').expect(200);
@@ -477,7 +477,7 @@ describe('sparse fieldsets (?fields=)', () => {
 // ---------------------------------------------------------------------------
 describe('response compression', () => {
   // 200 contracts ensures the response is well above the 1 KB threshold.
-  const app = createApp(seededStore(200));
+  const app = createApp({ store: seededStore(200) });
 
   it('compresses GET /contracts with Accept-Encoding: gzip', async () => {
     // supertest auto-decompresses the body, so we verify the headers and
@@ -517,9 +517,9 @@ describe('response compression', () => {
 });
 
 describe('unfunded contract edits and withdrawal', () => {
-  let app = createApp(new EscrowStore());
+  let app = createApp({ store: new EscrowStore() });
   beforeEach(() => {
-    app = createApp(new EscrowStore());
+    app = createApp({ store: new EscrowStore() });
   });
 
   const createContract = () =>
@@ -619,7 +619,7 @@ describe('unfunded contract edits and withdrawal', () => {
   it('uses the injected clock for edits and reviews', async () => {
     const fixed = '2025-03-04T05:06:07.000Z';
     const store = new EscrowStore(() => new Date(fixed));
-    const clockedApp = createApp(store);
+    const clockedApp = createApp({ store });
     const created = await request(clockedApp)
       .post('/api/v1/contracts')
       .send({ client: 'GCLOCKCLIENT', freelancer: 'GCLOCKFREELANCER', title: 'Before', milestones: [{ amount: 100 }] })
@@ -821,13 +821,7 @@ describe('SEED_DEMO_DATA switch', () => {
 
   it('never seeds injected stores implicitly', async () => {
     delete process.env.SEED_DEMO_DATA;
-    const directStoreApp = createApp(new EscrowStore());
     const depsStoreApp = createApp({ store: new EscrowStore() });
-
-    const directList = await request(directStoreApp).get('/api/v1/contracts').expect(200);
-    expect(directList.body.data).toEqual([]);
-    const directStats = await request(directStoreApp).get('/api/v1/stats').expect(200);
-    expect(directStats.body.contracts).toBe(0);
 
     const depsList = await request(depsStoreApp).get('/api/v1/contracts').expect(200);
     expect(depsList.body.data).toEqual([]);

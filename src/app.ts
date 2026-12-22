@@ -78,7 +78,6 @@ import {
   getContractEtag,
   getContractsListEtag,
   id,
-  isChainReadClient,
   isValidStellarAddress,
   jsonObjectBody,
   oneParam,
@@ -144,6 +143,16 @@ export type AppDeps = {
   rateLimiter?: ReturnType<typeof createRateLimiterFromEnv>;
   /** Injectable webhook manager (shared with snapshot persistence when configured). */
   webhooks?: WebhookManager;
+  /** Indexed on-chain event store for /api/v1/chain/events. */
+  eventStore?: InMemoryEventStore;
+  /** Event indexer for /api/v1/chain/indexer. */
+  eventIndexer?: EventIndexer;
+  /** Allowed CORS origins; defaults to the CORS_ORIGINS env allowlist. */
+  corsOrigins?: string[];
+  /** Store for Idempotency-Key replay protection; defaults to an in-memory store. */
+  idempotencyStore?: IdempotencyStore;
+  /** Require Idempotency-Key on mutating requests; defaults to IDEMPOTENCY_REQUIRED env var. */
+  idempotencyRequired?: boolean;
 };
 
 /**
@@ -166,64 +175,18 @@ function createDefaultStore(seedDemoData: boolean): EscrowStore {
   return seedDemoData ? store.seed() : store;
 }
 
-function resolveStoreAndLogger(
-  storeOrOpts: EscrowStore | AppDeps | undefined,
-  seedDemoData: boolean,
-): { store: EscrowStore; logger: Logger; chainReader: ChainReader; txRpcServer?: RpcClient } {
-  if (
-    storeOrOpts &&
-    typeof storeOrOpts === 'object' &&
-    'list' in storeOrOpts &&
-    typeof (storeOrOpts as EscrowStore).list === 'function'
-  ) {
-    return { store: storeOrOpts as EscrowStore, logger: createLogger(), chainReader: new SorobanRpcChainReader() };
-  }
-  const opts = (storeOrOpts as AppDeps | undefined) ?? {};
-  return {
-    store: opts.store ?? createDefaultStore(seedDemoData),
-    logger: opts.logger ?? createLogger(),
-    chainReader: opts.chainReader ?? new SorobanRpcChainReader(),
-    txRpcServer: opts.txRpcServer,
-  };
-}
-
-export interface AppOptions {
-  idempotencyStore?: IdempotencyStore;
-  idempotencyRequired?: boolean;
-  receiptManager?: ReceiptManager;
-  registry?: Registry;
-}
-
-export function createApp(
-  storeOrOpts?: EscrowStore | AppDeps,
-  /** A chain reader, receipt manager, tx relay or chain read client to inject, or the CORS origin allowlist. */
-  fallbackChainReaderOrReceiptManager?: ChainReader | ReceiptManager | TxRelay | ChainReadClient | InMemoryEventStore | string[],
-  /** App options, or the event indexer to use (with an InMemoryEventStore as the second argument). */
-  optionsOrIndexer: AppOptions | EventIndexer = {},
-) {
+export function createApp(deps: AppDeps = {}) {
   const seedDemoData = process.env.SEED_DEMO_DATA !== 'false';
-  const options: AppOptions = optionsOrIndexer instanceof EventIndexer ? {} : optionsOrIndexer;
-  const resolved = resolveStoreAndLogger(storeOrOpts, seedDemoData);
-  const store = resolved.store;
-  const logger = resolved.logger;
-  const corsOrigins = Array.isArray(fallbackChainReaderOrReceiptManager) ? fallbackChainReaderOrReceiptManager : allowlist();
-  const eventStore =
-    fallbackChainReaderOrReceiptManager instanceof InMemoryEventStore ? fallbackChainReaderOrReceiptManager : new InMemoryEventStore();
-  const eventIndexer = optionsOrIndexer instanceof EventIndexer ? optionsOrIndexer : new EventIndexer(eventStore, undefined, store.events);
+  const store = deps.store ?? createDefaultStore(seedDemoData);
+  const logger = deps.logger ?? createLogger();
+  const corsOrigins = deps.corsOrigins ?? allowlist();
+  const eventStore = deps.eventStore ?? new InMemoryEventStore();
+  const eventIndexer = deps.eventIndexer ?? new EventIndexer(eventStore, undefined, store.events);
   if ('setEmitter' in eventIndexer && typeof (eventIndexer as any).setEmitter === 'function') {
     (eventIndexer as any).setEmitter(store.events);
   }
-  const second =
-    Array.isArray(fallbackChainReaderOrReceiptManager) || fallbackChainReaderOrReceiptManager instanceof InMemoryEventStore
-      ? undefined
-      : fallbackChainReaderOrReceiptManager;
-  const chainReader =
-    second instanceof ReceiptManager || second instanceof TxRelay || isChainReadClient(second)
-      ? resolved.chainReader
-      : ((second as ChainReader | undefined) ?? resolved.chainReader);
-  const txRpcServer = resolved.txRpcServer;
-  const isDeps = !(storeOrOpts && typeof (storeOrOpts as EscrowStore).list === 'function');
-  const deps: AppDeps = isDeps ? ((storeOrOpts as AppDeps | undefined) ?? {}) : {};
+  const chainReader = deps.chainReader ?? new SorobanRpcChainReader();
+  const txRpcServer = deps.txRpcServer;
   const auth = resolveAuth(deps);
   const pauseGuard = deps.pauseGuard ?? new PauseGuard();
   const health =
@@ -240,7 +203,7 @@ export function createApp(
           cacheMs: deps.health?.cacheMs,
         });
   let chainStatusReader = deps.chainStatusReader;
-  const txRelay = second instanceof TxRelay ? second : (deps.txRelay ?? new TxRelay());
+  const txRelay = deps.txRelay ?? new TxRelay();
   // Fail fast on a malformed API_KEYS value.
   const apiKeys: ParsedApiKeys = deps.apiKeys ?? parseApiKeysConfig(process.env.API_KEYS);
   const apiKeyAuthOptions = { now: deps.apiKeyClock };
@@ -262,7 +225,7 @@ export function createApp(
   /** Dispute queue: ADMIN_READ_TOKEN bearer or a scoped API key with `admin:read`. */
   const requireAdminRead = createRequireAdminRead(apiKeys, apiKeyAuthOptions);
   const webhooks = deps.webhooks ?? new WebhookManager(store.events);
-  let chainReadClient: ChainReadClient | undefined = isChainReadClient(second) ? second : deps.chainReadClient;
+  let chainReadClient: ChainReadClient | undefined = deps.chainReadClient;
   const chainClient = () => (chainReadClient ??= new SorobanChainReadClient());
   const chainReadTtl = envInt('CHAIN_READ_TTL_MS', { default: config.chainReadTtlMs, allowZero: true });
   const chainCache = new ChainReadCache(chainReadTtl);
@@ -270,8 +233,7 @@ export function createApp(
   /** 503 for mutations whose Soroban counterparts call require_not_paused. */
   const requireNotPaused = createRequireNotPaused(pauseGuard);
   // Created lazily so apps that never sign receipts don't generate a key (or warn).
-  let receiptManagerInstance: ReceiptManager | undefined =
-    second instanceof ReceiptManager ? second : (options.receiptManager ?? deps.receiptManager);
+  let receiptManagerInstance: ReceiptManager | undefined = deps.receiptManager;
   const receiptManager = () =>
     (receiptManagerInstance ??= new ReceiptManager(
       process.env.RECEIPT_SIGNING_SECRET,
@@ -306,7 +268,7 @@ export function createApp(
   });
 
   // HTTP RED metrics: request counter and latency histogram, labelled by route pattern.
-  const registry = options.registry ?? deps.registry ?? createRegistry();
+  const registry = deps.registry ?? createRegistry();
   const httpRequestsTotal = registry.counter('http_requests_total', 'Total number of HTTP requests', [
     'method',
     'route',
@@ -643,8 +605,8 @@ export function createApp(
   };
   v1.use(['/auth', '/disputes', '/webhook-subscriptions'], noStore);
   v1.use(
-    idempotency(options.idempotencyStore ?? new MemoryIdempotencyStore(), {
-      required: options.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
+    idempotency(deps.idempotencyStore ?? new MemoryIdempotencyStore(), {
+      required: deps.idempotencyRequired ?? process.env.IDEMPOTENCY_REQUIRED === 'true',
       ...principalOpts,
     }),
   );

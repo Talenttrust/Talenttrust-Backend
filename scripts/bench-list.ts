@@ -35,7 +35,7 @@ function seedStore(n: number): EscrowStore {
 
 async function main() {
   const store = seedStore(1000);
-  const app = createApp(store);
+  const app = createApp({ store });
   const server = app.listen(0);
   const port = (server.address() as { port: number }).port;
   const baseUrl = `http://localhost:${port}`;
