@@ -347,16 +347,46 @@ export function writeSnapshotAtomic(filePath: string, store: EscrowStore): void 
     `.${path.basename(filePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
   );
   const payload = JSON.stringify(serializeStore(store));
+  let fd: number | undefined;
   try {
-    fs.writeFileSync(tmpPath, payload, 'utf8');
+    fd = fs.openSync(tmpPath, 'wx');
+    fs.writeFileSync(fd, payload, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Preserve the original write/sync/close error.
+      }
+    }
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
       // ignore cleanup error
     }
     throw err;
+  }
+
+  // Persist the renamed directory entry where supported. Some platforms
+  // (notably Windows) cannot open or fsync directories.
+  let dirFd: number | undefined;
+  try {
+    dirFd = fs.openSync(dir, 'r');
+    fs.fsyncSync(dirFd);
+  } catch {
+    // Best effort: the snapshot file itself was already flushed and renamed.
+  } finally {
+    if (dirFd !== undefined) {
+      try {
+        fs.closeSync(dirFd);
+      } catch {
+        // Directory durability is best effort, including descriptor cleanup.
+      }
+    }
   }
 }
 
