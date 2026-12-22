@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
+    "test:coverage": "jest --coverage",
     "apikey:new": "ts-node scripts/new-api-key.ts"
   },
   "engines": {
@@ -55,6 +56,20 @@
     "setupFiles": [
       "<rootDir>/tests/jest.setup.js",
       "<rootDir>/tests/setup/network-guard.ts"
-    ]
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/index.ts",
+      "!src/**/*.d.ts",
+      "!src/**/types.ts"
+    ],
+    "coverageThreshold": {
+      "global": {
+        "branches": 82,
+        "functions": 94,
+        "lines": 92,
+        "statements": 91
+      }
+    }
   }
 }
