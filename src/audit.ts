@@ -97,11 +97,22 @@ interface ContractBucket {
   head: number;
 }
 
+/** Timeline order for audit entries: `at` ascending, then `seq` ascending. */
+function compareAuditTimeline(a: AuditEntry, b: AuditEntry): number {
+  const aTime = Date.parse(a.at);
+  const bTime = Date.parse(b.at);
+  const timeOrder = Number.isFinite(aTime) && Number.isFinite(bTime) ? aTime - bTime : a.at.localeCompare(b.at);
+  if (timeOrder !== 0) return timeOrder;
+  return a.seq - b.seq;
+}
+
 export class AuditStore {
   private ring: (AuditEntry | undefined)[];
   private head = 0;
   private count = 0;
   private byContract = new Map<number, ContractBucket>();
+  /** Contracts whose append-ordered bucket is not sorted by timeline order (e.g. a clock moved backwards). */
+  private unsortedTimeline = new Set<number>();
   private nextSeq = 1;
   private prevHash = '0'.repeat(64); // Genesis hash
   private truncatedBeforeSeq: number | null = null;
@@ -174,7 +185,11 @@ export class AuditStore {
       bucket = { entries: [], head: 0 };
       this.byContract.set(fullEntry.contractId, bucket);
     }
+    const previous = bucket.entries.length > 0 ? (bucket.entries[bucket.entries.length - 1] as AuditEntry) : undefined;
     bucket.entries.push(fullEntry);
+    if (previous && compareAuditTimeline(previous, fullEntry) > 0) {
+      this.unsortedTimeline.add(fullEntry.contractId);
+    }
 
     this.cachedVerifyResult = null;
 
@@ -191,6 +206,7 @@ export class AuditStore {
 
       if (bucket.head === bucket.entries.length) {
         this.byContract.delete(evicted.contractId);
+        this.unsortedTimeline.delete(evicted.contractId);
       } else if (bucket.head >= 1024 && bucket.head * 2 >= bucket.entries.length) {
         bucket.entries = bucket.entries.slice(bucket.head);
         bucket.head = 0;
@@ -234,6 +250,41 @@ export class AuditStore {
     const nextCursor = data.length > 0 && data.length < remaining ? data[data.length - 1].seq : undefined;
 
     return { data, nextCursor };
+  }
+
+  /**
+   * Return up to `limit` entries for a contract after a position, using binary
+   * search over the contract bucket. `compareToPosition` must be monotonic over
+   * the entries (negative/zero before the position, positive after).
+   */
+  getContractHistoryAfter(
+    contractId: number,
+    limit: number,
+    compareToPosition: (entry: AuditEntry) => number,
+  ): AuditEntry[] {
+    const bucket = this.byContract.get(contractId);
+    if (!bucket || limit <= 0) return [];
+
+    const { entries, head } = bucket;
+    if (this.unsortedTimeline.has(contractId)) {
+      // Rare fallback (clock moved backwards): restore timeline order before selecting.
+      return (entries.slice(head) as AuditEntry[])
+        .filter((entry) => compareToPosition(entry) > 0)
+        .sort(compareAuditTimeline)
+        .slice(0, limit);
+    }
+
+    let lo = head;
+    let hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareToPosition(entries[mid] as AuditEntry) > 0) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return entries.slice(lo, lo + limit) as AuditEntry[];
   }
 
   /**
@@ -342,6 +393,7 @@ export class AuditStore {
     this.head = 0;
     this.count = retained.length;
     this.byContract.clear();
+    this.unsortedTimeline.clear();
     for (let i = 0; i < retained.length; i++) {
       const entry = retained[i];
       this.ring[i] = entry;
@@ -350,7 +402,11 @@ export class AuditStore {
         bucket = { entries: [], head: 0 };
         this.byContract.set(entry.contractId, bucket);
       }
+      const previous = bucket.entries.length > 0 ? (bucket.entries[bucket.entries.length - 1] as AuditEntry) : undefined;
       bucket.entries.push(entry);
+      if (previous && compareAuditTimeline(previous, entry) > 0) {
+        this.unsortedTimeline.add(entry.contractId);
+      }
     }
     this.nextSeq = snapshot.nextSeq;
     this.prevHash = snapshot.prevHash;
