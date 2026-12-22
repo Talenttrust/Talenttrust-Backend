@@ -788,9 +788,94 @@ describe('InMemoryEventStore', () => {
     store.append(batch);
 
     expect(store.getEventsStored()).toBe(10_000);
+    expect(store.evictedCount).toBe(5);
+    expect(store.oldestLedger).toBe(5);
     expect(store.query({ escrowId: 'old-esc' }).data).toEqual([]);
     const newest = store.query({ limit: 1 });
     expect(newest.data[0].id).toBe('e-10004');
+  });
+
+  it('keeps only the newest maxEvents when configured via constructor option', () => {
+    const store = new InMemoryEventStore({ maxEvents: 3 });
+    expect(store.evictedCount).toBe(0);
+    expect(store.oldestLedger).toBeNull();
+
+    store.append([
+      makeEvent('e-1', 10, 'Created', 'esc-1'),
+      makeEvent('e-2', 20, 'Deposit', 'esc-1'),
+      makeEvent('e-3', 30, 'Created', 'esc-2'),
+      makeEvent('e-4', 40, 'Deposit', 'esc-2'),
+      makeEvent('e-5', 50, 'Paused'),
+    ]);
+
+    expect(store.getEventsStored()).toBe(3);
+    expect(store.evictedCount).toBe(2);
+    expect(store.oldestLedger).toBe(30);
+    expect(store.query({}).data.map((e) => e.id)).toEqual(['e-5', 'e-4', 'e-3']);
+
+    // Escrow and type indexes stay consistent after eviction
+    expect(store.query({ escrowId: 'esc-1' }).data).toEqual([]);
+    expect(store.query({ escrowId: 'esc-2' }).data.map((e) => e.id)).toEqual(['e-4', 'e-3']);
+    expect(store.query({ type: 'Created' }).data.map((e) => e.id)).toEqual(['e-3']);
+    expect(store.query({ type: 'Deposit' }).data.map((e) => e.id)).toEqual(['e-4']);
+    expect(store.query({ type: 'Paused' }).data.map((e) => e.id)).toEqual(['e-5']);
+    expect(() => store.query({ cursor: 'e-1' })).toThrow(HttpError);
+  });
+
+  it('rejects invalid maxEvents constructor option', () => {
+    expect(() => new InMemoryEventStore({ maxEvents: 0 })).toThrow('Invalid maxEvents');
+    expect(() => new InMemoryEventStore({ maxEvents: -5 })).toThrow('Invalid maxEvents');
+    expect(() => new InMemoryEventStore({ maxEvents: 1.5 })).toThrow('Invalid maxEvents');
+  });
+
+  describe('INDEXER_MAX_EVENTS environment variable', () => {
+    const originalEnv = process.env.INDEXER_MAX_EVENTS;
+
+    afterEach(() => {
+      if (originalEnv === undefined) {
+        delete process.env.INDEXER_MAX_EVENTS;
+      } else {
+        process.env.INDEXER_MAX_EVENTS = originalEnv;
+      }
+    });
+
+    it('defaults to 10000 when unset or empty', () => {
+      delete process.env.INDEXER_MAX_EVENTS;
+      let cfg!: typeof import('../src/config').config;
+      jest.isolateModules(() => {
+        cfg = require('../src/config').config;
+      });
+      expect(cfg.indexerMaxEvents).toBe(10_000);
+    });
+
+    it('sets the default limit for InMemoryEventStore', () => {
+      process.env.INDEXER_MAX_EVENTS = '2';
+      let StoreClass!: typeof import('../src/indexer/store').InMemoryEventStore;
+      jest.isolateModules(() => {
+        StoreClass = require('../src/indexer/store').InMemoryEventStore;
+      });
+      const store = new StoreClass();
+      store.append([
+        makeEvent('e-1', 1, 'Created', 'esc-1'),
+        makeEvent('e-2', 2, 'Deposit', 'esc-1'),
+        makeEvent('e-3', 3, 'Created', 'esc-2'),
+      ]);
+      expect(store.getEventsStored()).toBe(2);
+      expect(store.evictedCount).toBe(1);
+      expect(store.oldestLedger).toBe(2);
+      expect(store.query({}).data.map((e) => e.id)).toEqual(['e-3', 'e-2']);
+    });
+
+    it('fails fast for invalid INDEXER_MAX_EVENTS values', () => {
+      for (const bad of ['abc', '0', '-10', '3.5', '   ']) {
+        process.env.INDEXER_MAX_EVENTS = bad;
+        expect(() => {
+          jest.isolateModules(() => {
+            require('../src/config');
+          });
+        }).toThrow(`Invalid INDEXER_MAX_EVENTS: "${bad}"`);
+      }
+    });
   });
 
   it('escrowIdOf extracts escrowId only for escrow-scoped events', () => {

@@ -113,6 +113,8 @@ export const config = {
   txCacheMax: envInt('TX_CACHE_MAX', { default: 200 }),
   /** Maximum audit entries retained in memory before oldest entries are evicted. */
   auditMaxEntries: envInt('AUDIT_MAX_ENTRIES', { default: 100_000 }),
+  /** Maximum indexed events retained in memory before oldest events are evicted. */
+  indexerMaxEvents: envInt('INDEXER_MAX_EVENTS', { default: 10_000 }),
 };
 
 export const explorerUrl = (id: string = config.contractId) =>

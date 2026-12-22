@@ -4,8 +4,11 @@
 
 import { EventStore, IndexedEvent, escrowIdOf, EVENT_TYPES } from './types';
 import { HttpError } from '../amount-error';
+import { config } from '../config';
 
-const MAX_EVENTS = 10_000;
+export interface InMemoryEventStoreOptions {
+  maxEvents?: number;
+}
 
 function compareEvents(a: IndexedEvent, b: IndexedEvent): number {
   if (a.ledger !== b.ledger) {
@@ -53,11 +56,29 @@ function binarySearch(arr: IndexedEvent[], target: IndexedEvent): number {
 }
 
 export class InMemoryEventStore implements EventStore {
+  private readonly maxEvents: number;
+  private _evictedCount = 0;
   private cursor: string | null = null;
   private events: IndexedEvent[] = [];
   private idToIndex = new Map<string, number>();
   private byEscrowId = new Map<string, IndexedEvent[]>();
   private byType = new Map<string, IndexedEvent[]>();
+
+  constructor(options?: InMemoryEventStoreOptions) {
+    const max = options?.maxEvents ?? config.indexerMaxEvents;
+    if (!Number.isSafeInteger(max) || max < 1) {
+      throw new Error(`Invalid maxEvents: ${max}. Must be a positive integer.`);
+    }
+    this.maxEvents = max;
+  }
+
+  get evictedCount(): number {
+    return this._evictedCount;
+  }
+
+  get oldestLedger(): number | null {
+    return this.events.length > 0 ? this.events[0].ledger : null;
+  }
 
   getCursor(): string | null {
     return this.cursor;
@@ -104,9 +125,10 @@ export class InMemoryEventStore implements EventStore {
       insertSorted(typeBucket, event);
     }
 
-    if (this.events.length > MAX_EVENTS) {
-      const excess = this.events.length - MAX_EVENTS;
+    if (this.events.length > this.maxEvents) {
+      const excess = this.events.length - this.maxEvents;
       const evicted = this.events.splice(0, excess);
+      this._evictedCount += evicted.length;
       const evictedIds = new Set<string>();
       const affectedEscrowIds = new Set<string>();
       const affectedTypes = new Set<string>();
