@@ -8,9 +8,13 @@ import { validate } from '../validation/middleware';
 import {
   CancelBody,
   CreateContractBody,
+  CreateReviewBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   MilestoneReleaseParams,
   RateBody,
@@ -24,6 +28,7 @@ import {
   getContractEtag,
   getContractsListEtag,
   id,
+  isValidStellarAddress,
   jsonObjectBody,
   parseFields,
   parseFilters,
@@ -91,7 +96,7 @@ const auditDetailFields: Record<AuditAction, readonly string[]> = {
   resolve: ['freelancerBps', 'toFreelancer', 'toClient', 'toFreelancerUnits', 'toClientUnits'],
   cancel: [],
   rate: ['rating'],
-  edit: ['revision'],
+  edit: ['revision', 'changedFields'],
   extend_deadline: ['newDeadline'],
   withdraw: [],
 };
@@ -102,6 +107,8 @@ function safeFields(source: Record<string, unknown>, fields: readonly string[]):
     const value = source[field];
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       safe[field] = value;
+    } else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
+      safe[field] = [...value];
     }
   }
   return safe;
@@ -213,6 +220,9 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
         if (as !== undefined && (typeof as !== 'string' || !as.trim())) {
           throw new HttpError(400, 'invalid_actor', 'as must be a non-empty address string');
         }
+        if (as !== undefined && !isValidStellarAddress(as)) {
+          throw new HttpError(400, 'invalid_address', 'as must be a valid Stellar public key (G...)');
+        }
         return store.allowedActions(contractId, as as string | undefined);
       }),
     );
@@ -281,9 +291,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     router.patch(
       '/contracts/:id',
       requireAuth,
+      v({ params: IdParam, body: EditContractBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.edit(id(req), { ...(req.body ?? {}), client: clientOf(req) }));
+        const updated = audited(req, () => store.edit(Number(req.params.id), { ...req.body, client: clientOf(req) }));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -301,9 +312,10 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/extend-deadline',
       requireAuth,
+      v({ params: IdParam, body: ExtendDeadlineBody }),
       checkPreconditions,
       w((req, res) => {
-        const updated = audited(req, () => store.extendDeadline(id(req), clientOf(req), req.body?.fundingDeadline));
+        const updated = audited(req, () => store.extendDeadline(Number(req.params.id), clientOf(req), req.body.fundingDeadline));
         setEtag(res, updated);
         return publicContract(updated);
       }),
@@ -395,18 +407,20 @@ export function createContractsRouter(deps: ContractsRouterDeps): Router {
     postObjectBody(
       '/contracts/:id/reviews',
       requireAuth,
+      v({ params: IdParam, body: CreateReviewBody }),
       w((req, res) => {
-        const body = req.body ?? {};
+        const body = req.body;
         const caller = callerOf(req);
         if (caller !== undefined && body.reviewer !== undefined && body.reviewer !== caller) {
           throw new HttpError(403, 'forbidden', 'reviewer must match the authenticated address');
         }
-        res.status(201).json(store.createReview(id(req), caller === undefined ? body : { ...body, reviewer: caller }));
+        res.status(201).json(store.createReview(Number(req.params.id), caller === undefined ? body : { ...body, reviewer: caller }));
       }),
     );
     postObjectBody(
       '/contracts/:id/link',
-      w(async (req) => publicContract(await store.linkEscrow(id(req), req.body?.escrowId, chainReader))),
+      v({ params: IdParam, body: LinkEscrowBody }),
+      w(async (req) => publicContract(await store.linkEscrow(Number(req.params.id), req.body.escrowId, chainReader))),
     );
     router.get(
       '/contracts/:id/parity',

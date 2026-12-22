@@ -22,6 +22,24 @@ describe('Soroban network passphrase uniformity (#1682)', () => {
     jest.restoreAllMocks();
   });
 
+  describe('STELLAR_NETWORK=pubnet throws without passphrase', () => {
+    it('throws clear error for unknown network', () => {
+      process.env.STELLAR_NETWORK = 'pubnet';
+      delete process.env.STELLAR_NETWORK_PASSPHRASE;
+      expect(() => config.networkPassphrase).toThrow(
+        'Invalid STELLAR_NETWORK: "pubnet". Must be one of: futurenet, local, mainnet, public, testnet. Set STELLAR_NETWORK_PASSPHRASE to use a custom passphrase.',
+      );
+    });
+  });
+
+  describe('STELLAR_NETWORK=pubnet with explicit passphrase', () => {
+    it('accepts explicit STELLAR_NETWORK_PASSPHRASE for unknown network', () => {
+      process.env.STELLAR_NETWORK = 'pubnet';
+      process.env.STELLAR_NETWORK_PASSPHRASE = 'Custom Passphrase ; 2026';
+      expect(config.networkPassphrase).toBe('Custom Passphrase ; 2026');
+    });
+  });
+
   describe('STELLAR_NETWORK=futurenet', () => {
     const expectedPassphrase = NETWORK_PASSPHRASES.futurenet;
 

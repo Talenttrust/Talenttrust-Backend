@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+#### `createApp` Single `AppDeps` Object Signature
+
+- **Breaking**: `createApp(deps: AppDeps = {})` now accepts a single `AppDeps` object instead of positional overloads (`storeOrOpts`, `fallbackChainReaderOrReceiptManager`, `optionsOrIndexer`).
+- Added `eventStore`, `eventIndexer`, `corsOrigins`, `idempotencyStore`, and `idempotencyRequired` to `AppDeps` and removed the redundant `AppOptions` interface.
+- Removed all `instanceof` and duck-typing overload resolution from `createApp` (including `resolveStoreAndLogger`).
+- Updated all call sites in `src/index.ts`, `scripts/bench-list.ts`, and `tests/`.
+  - **Migration**: Replace positional calls such as `createApp(store)`, `createApp(store, chainReader)`, `createApp(store, receiptManager)`, `createApp(store, txRelay)`, `createApp(store, chainReadClient)`, `createApp(store, corsOrigins)`, `createApp(undefined, eventStore, indexer)`, and `createApp(store, undefined, options)` with `createApp({ store, ... })` using named properties on `AppDeps`.
+
 #### Developer Experience (feature/dev-setup)
 
 - Cloned repository and created `feature/dev-setup` branch for local development and GitHub Codespaces workflow
