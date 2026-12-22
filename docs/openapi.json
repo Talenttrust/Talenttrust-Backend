@@ -3,7 +3,7 @@
   "info": {
     "title": "TalentTrust API",
     "version": "1.0.0",
-    "description": "Milestone-based escrow API for freelancers and clients. State mirrors the TalentTrust Soroban escrow contract on Stellar testnet (CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W). Explorer: https://stellar.expert/explorer/testnet/contract/CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W. Data is held in memory and resets on redeploy.\n\n**Response compression**: The API compresses JSON responses ≥ 1 KB with gzip or Brotli when the client sends an `Accept-Encoding` header. A `Vary: Accept-Encoding` header is included on compressed responses.\n\n**Sparse fieldsets**: GET /contracts and GET /contracts/:id accept a `?fields=` query parameter so clients can download only the fields they need.\n\n**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT. Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`)."
+    "description": "Milestone-based escrow API for freelancers and clients. State mirrors the TalentTrust Soroban escrow contract on Stellar testnet (CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W). Explorer: https://stellar.expert/explorer/testnet/contract/CCZMIVUBMG5SBC47SDTC32RWLBJ2HW2DCFVWJEOKCH2IFJBZGBKTXK5W. Data is held in memory and resets on redeploy.\n\n**Response compression**: The API compresses JSON responses ≥ 1 KB with gzip or Brotli when the client sends an `Accept-Encoding` header. A `Vary: Accept-Encoding` header is included on compressed responses.\n\n**Sparse fieldsets**: GET /contracts and GET /contracts/:id accept a `?fields=` query parameter so clients can download only the fields they need.\n\n**Authentication**: mutating routes accept a bearer token obtained via the auth endpoints. Call `GET /api/v1/auth/challenge?address=G…`, sign the returned challenge string with your Stellar ed25519 private key, then `POST /api/v1/auth/token` to receive a short-lived JWT and an opaque refresh token. Use `POST /api/v1/auth/refresh` to rotate the refresh token; reuse revokes that token family. Tokens are required when the server runs with `AUTH_SECRET` set (or `AUTH_REQUIRED=true`)."
   },
   "servers": [
     {
@@ -231,6 +231,20 @@
               "maximum": 200,
               "default": 20
             }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Filter by transaction status",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "SUCCESS",
+                "FAILED"
+              ]
+            }
           }
         ],
         "responses": {
@@ -256,7 +270,7 @@
             }
           },
           "400": {
-            "description": "Invalid limit parameter",
+            "description": "Invalid limit or status parameter",
             "content": {
               "application/json": {
                 "schema": {
@@ -688,6 +702,10 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "active": {
+                    "type": "boolean",
+                    "description": "Set to true to re-enable and reset consecutive failure state"
+                  },
                   "filter": {
                     "allOf": [
                       {
@@ -1264,6 +1282,7 @@
           "Templates"
         ],
         "summary": "List templates of an owner",
+        "description": "Returns a paginated list of templates (`data`) plus `page: { limit, nextCursor, hasMore }`. Pass `page.nextCursor` back as `cursor` for the next page.",
         "parameters": [
           {
             "name": "owner",
@@ -1272,6 +1291,24 @@
             "schema": {
               "type": "string",
               "minLength": 1
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Page size (1–100, default 20)",
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "Opaque cursor from a previous page.nextCursor",
+              "type": "string"
             }
           }
         ],
@@ -1282,11 +1319,35 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": [
+                    "data",
+                    "page"
+                  ],
                   "properties": {
                     "data": {
                       "type": "array",
                       "items": {
                         "$ref": "#/components/schemas/Template"
+                      }
+                    },
+                    "page": {
+                      "type": "object",
+                      "required": [
+                        "limit",
+                        "nextCursor",
+                        "hasMore"
+                      ],
+                      "properties": {
+                        "limit": {
+                          "type": "integer"
+                        },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        }
                       }
                     }
                   }
@@ -1295,7 +1356,7 @@
             }
           },
           "400": {
-            "description": "owner is required",
+            "description": "Invalid owner, limit (invalid_limit) or cursor (invalid_cursor)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2614,20 +2675,21 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "client",
-                  "fundingDeadline"
-                ],
                 "properties": {
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "fundingDeadline": {
                     "type": "string",
                     "format": "date-time",
                     "description": "Later than the current deadline, at most 90 days from now"
                   }
-                }
+                },
+                "required": [
+                  "fundingDeadline"
+                ],
+                "additionalProperties": false
               }
             }
           }
@@ -2911,8 +2973,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Revoke the presented wallet token",
-        "description": "Revokes the bearer token by its `jti` until it would have expired. Later requests with that token get 401 with `WWW-Authenticate: Bearer`; other tokens of the same wallet keep working. The revocation list is held in memory per process.",
+        "summary": "Revoke the presented wallet token and its refresh family",
+        "description": "Revokes the bearer token by its `jti` and its refresh-token family. All access and refresh tokens in that family are rejected. Revocation state is held in memory per process and is not shared across replicas.",
         "security": [
           {
             "bearerAuth": []
@@ -2920,7 +2982,7 @@
         ],
         "responses": {
           "204": {
-            "description": "Token revoked"
+            "description": "Access token and refresh-token family revoked"
           },
           "400": {
             "$ref": "#/components/responses/InvalidIdempotencyKey"
@@ -2978,7 +3040,8 @@
           "Auth"
         ],
         "summary": "Exchange a signed challenge for a bearer token",
-        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.",
+        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Returns an HS256 access JWT and an opaque refresh token. Access lifetime is configured by `WALLET_TOKEN_TTL_SECONDS` (default 3600 seconds); refresh lifetime is configured by `WALLET_REFRESH_TTL_SECONDS` (default 604800 seconds). Refresh tokens are stored as hashes.",
+        "description": "Verifies the HMAC, challenge expiry, address match, and ed25519 signature. Accepts a raw signature over the challenge UTF-8 bytes or a SEP-53 signed-message signature (SHA-256(\"Stellar Signed Message:\\n\" + challenge)). Supply `signatureScheme` to restrict verification to one scheme; otherwise both are tried and the response reports the matched scheme. Returns an HS256 JWT (≤ 1 h) to use as `Authorization: Bearer <token>` on protected routes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2991,7 +3054,7 @@
         },
         "responses": {
           "200": {
-            "description": "Token issued.",
+            "description": "Access and refresh tokens issued.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3044,6 +3107,129 @@
           },
           "500": {
             "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refresh-token storage is at capacity (auth_unavailable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Rotate a single-use refresh token",
+        "description": "Accepts an opaque refresh token and returns a new access/refresh pair. The supplied token is invalidated. Reusing a consumed token revokes the whole family, including family-bound access JWTs. Refresh state is per-process in memory; use a shared atomic store for multi-instance deployments. Responses are no-store.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated access and refresh tokens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidIdempotencyKey"
+          },
+          "401": {
+            "description": "Invalid/expired refresh token or reuse detected; reuse revokes its family.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "409": {
+            "$ref": "#/components/responses/IdempotencyConflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/IdempotencyKeyReused"
+          },
+          "429": {
+            "description": "Rate limited (auth policy, RATE_LIMIT_AUTH_PER_MIN) — see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Refresh-token storage is at capacity (auth_unavailable).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4033,6 +4219,14 @@
                     },
                     "lagLedgers": {
                       "type": "integer"
+                    },
+                    "latestLedger": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "lastIndexedLedger": {
+                      "type": "integer",
+                      "nullable": true
                     }
                   }
                 }
@@ -5195,16 +5389,14 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "client"
-                ],
-                "minProperties": 2,
                 "properties": {
                   "client": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "title": {
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 120
                   },
                   "milestones": {
                     "minItems": 1,
@@ -5258,7 +5450,8 @@
                       ]
                     }
                   }
-                }
+                },
+                "additionalProperties": false
               }
             }
           }
@@ -5581,6 +5774,116 @@
             "bearerAuth": []
           }
         ]
+      }
+    },
+    "/api/v1/parties/{address}/stream": {
+      "get": {
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Stream escrow events for one wallet",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "Opens a Server-Sent Events stream for all existing and future contracts where the wallet is client or freelancer. When auth is enabled use a matching wallet token. A heartbeat is sent every 15 seconds. SSE_MAX_CONNECTIONS_PER_ADDRESS defaults to 5. Send `Last-Event-ID` to replay retained events; the per-process replay buffer holds up to 500 events.",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Stellar address"
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Resume after this event ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream; each message has an event type, event ID, and public JSON data.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid wallet token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Token belongs to another wallet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowed"
+          },
+          "500": {
+            "description": "Unexpected error (internal_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "SSE connection limit reached or server is draining",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/contracts/{id}/stream": {
@@ -7274,14 +7577,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "reviewer",
-                  "rating"
-                ],
                 "properties": {
                   "reviewer": {
+                    "description": "Client or freelancer address of the contract",
                     "type": "string",
-                    "description": "Client or freelancer address of the contract"
+                    "minLength": 1
                   },
                   "rating": {
                     "type": "integer",
@@ -7289,11 +7589,15 @@
                     "maximum": 5
                   },
                   "comment": {
+                    "description": "Trimmed; control characters rejected",
                     "type": "string",
-                    "maxLength": 1000,
-                    "description": "Trimmed; control characters rejected"
+                    "maxLength": 1000
                   }
-                }
+                },
+                "required": [
+                  "rating"
+                ],
+                "additionalProperties": false
               }
             }
           }
@@ -7417,15 +7721,17 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "escrowId"
-                ],
                 "properties": {
                   "escrowId": {
                     "type": "string",
+                    "minLength": 1,
                     "description": "On-chain escrow identifier"
                   }
-                }
+                },
+                "required": [
+                  "escrowId"
+                ],
+                "additionalProperties": false
               }
             }
           }
@@ -8785,6 +9091,7 @@
           "url",
           "events",
           "active",
+          "consecutiveFailures",
           "createdAt",
           "updatedAt"
         ],
@@ -8808,6 +9115,17 @@
           "active": {
             "type": "boolean",
             "default": true
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "disabledReason": {
+            "type": "string",
+            "enum": [
+              "consecutive_failures"
+            ]
           },
           "createdAt": {
             "type": "string",
@@ -8985,7 +9303,10 @@
         "required": [
           "hash",
           "function",
-          "submittedAt"
+          "submittedAt",
+          "status",
+          "ledger",
+          "finalizedAt"
         ],
         "properties": {
           "hash": {
@@ -8998,6 +9319,26 @@
           "submittedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "SUCCESS",
+              "FAILED"
+            ]
+          },
+          "ledger": {
+            "type": "integer",
+            "nullable": true
+          },
+          "finalizedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "contractError": {
+            "$ref": "#/components/schemas/ContractError"
           }
         }
       },
@@ -9659,7 +10000,7 @@
           },
           "challenge": {
             "type": "string",
-            "description": "Sign these exact UTF-8 bytes with the wallet key."
+            "description": "Sign these exact UTF-8 bytes (raw scheme) or sign SHA-256(\"Stellar Signed Message:\\n\" + challenge) per SEP-53."
           },
           "expiresAt": {
             "type": "string",
@@ -9683,15 +10024,37 @@
           },
           "signature": {
             "type": "string",
-            "description": "Base64 ed25519 signature over the challenge string."
+            "description": "Base64 ed25519 signature: raw bytes over the challenge string or a SEP-53 signed-message signature."
+          },
+          "signatureScheme": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "sep53"
+            ],
+            "description": "Optional. Restrict verification to `raw` (challenge bytes) or `sep53` (SHA-256 of \"Stellar Signed Message:\\n\" + challenge). When omitted both schemes are accepted."
           }
         }
       },
       "TokenResponse": {
         "type": "object",
+        "required": [
+          "token",
+          "tokenType",
+          "expiresAt",
+          "signatureScheme"
+        ],
+        "required": [
+          "token",
+          "tokenType",
+          "expiresAt",
+          "refreshToken",
+          "refreshExpiresAt"
+        ],
         "properties": {
           "token": {
-            "type": "string"
+            "type": "string",
+            "description": "Short-lived HS256 access JWT."
           },
           "tokenType": {
             "type": "string",
@@ -9702,6 +10065,35 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "signatureScheme": {
+            "type": "string",
+            "enum": [
+              "raw",
+              "sep53"
+            ],
+            "description": "Signature scheme that verified the submitted challenge signature."
+          },
+          "refreshToken": {
+            "type": "string",
+            "description": "Opaque single-use refresh bearer value; only its SHA-256 hash is stored server-side."
+          },
+          "refreshExpiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Opaque refresh token returned by token issuance or the previous rotation."
           }
         }
       },

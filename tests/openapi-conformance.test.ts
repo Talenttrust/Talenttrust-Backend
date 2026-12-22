@@ -8,11 +8,15 @@ import {
   CancelBody,
   CREATE_CONTRACT_RULES,
   CreateContractBody,
+  CreateReviewBody,
   CreateTemplateBody,
   DeleteTemplateBody,
   DepositBody,
   DisputeBody,
+  EditContractBody,
+  ExtendDeadlineBody,
   IdParam,
+  LinkEscrowBody,
   ListQuery,
   RateBody,
   ResolveBody,
@@ -48,8 +52,8 @@ const jsonBody = (body: unknown): ConformanceResponse => ({
 const contractBody = () => ({
   id: 1,
   title: 'Landing page redesign',
-  client: 'GA',
-  freelancer: 'GB',
+  client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+  freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
   token: 'XLM',
   milestones: [{ index: 0, title: 'Wireframes', amount: 100, amountUnits: '100', released: false }],
   totalAmount: 100,
@@ -223,7 +227,7 @@ describe('conformance harness', () => {
 
 describe('live responses conform to the spec', () => {
   // Every awaited request below is validated against src/openapi.ts by the harness.
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('documents the system routes', async () => {
     await request(app).get('/').expect(200);
@@ -235,21 +239,21 @@ describe('live responses conform to the spec', () => {
   it('documents the contract lifecycle', async () => {
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ title: 'Design', amount: 100 }, 50] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ title: 'Design', amount: 100 }, 50] })
       .expect(201);
     const id = created.body.id as number;
     await request(app).get(`/api/v1/contracts/${id}`).expect(200);
     await request(app).get('/api/v1/contracts?limit=5').expect(200);
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 }).expect(200);
     await request(app).post(`/api/v1/contracts/${id}/milestones/0/release`).expect(200);
-    await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GB', reason: 'late' }).expect(200);
+    await request(app).post(`/api/v1/contracts/${id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', reason: 'late' }).expect(200);
     await request(app).post(`/api/v1/contracts/${id}/resolve`).send({ freelancerBps: 5000 }).expect(200);
     await request(app).get('/api/v1/stats').expect(200);
   });
 
   it('documents error responses', async () => {
     await request(app).get('/api/v1/contracts/999').expect(404);
-    await request(app).post('/api/v1/contracts').send({ client: 'GA', freelancer: 'GA', milestones: [1] }).expect(400);
+    await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [1] }).expect(400);
     await request(app).get('/definitely-not-a-route').expect(404);
   });
 });
@@ -290,26 +294,26 @@ const bodyCases: BodyCase[] = [
     op: 'post /api/v1/contracts',
     zod: CreateContractBody,
     valid: [
-      { client: 'GA', freelancer: 'GB', milestones: [100, { title: 'Design', amount: '250' }] },
-      { client: 'GA', freelancer: 'GB', milestones: milestones(20), token: 'USDC', fundingDeadline: '2027-01-01T00:00:00Z' },
-      { client: 'GA', freelancer: 'GB', templateId: 3, budget: 1000 },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [100, { title: 'Design', amount: '250' }] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: milestones(20), token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNKCQ', fundingDeadline: '2027-01-01T00:00:00Z' },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', templateId: 3, budget: 1000 },
     ],
     invalid: [
-      { client: 'GA', freelancer: 'GB', milestones: milestones(21) },
-      { client: 'GA', freelancer: 'GB', milestones: [] },
-      { client: 'GA', freelancer: 'GB', milestones: [0] },
-      { client: 'GA', freelancer: 'GB', milestones: ['0100'] },
-      { client: 'GA', freelancer: 'GB', milestones: [{ title: 'x'.repeat(121), amount: 1 }] },
-      { client: 'GA', freelancer: 'GB', milestones: [1], extra: true },
-      { freelancer: 'GB', milestones: [1] },
-      { client: 'GA', freelancer: 'GB', templateId: 0 },
-      { client: 'GA', freelancer: 'GB', milestones: [1], token: 'T'.repeat(65) },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: milestones(21) },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [0] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: ['0100'] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ title: 'x'.repeat(121), amount: 1 }] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [1], extra: true },
+      { freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [1] },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', templateId: 0 },
+      { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [1], token: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGPCKA'.repeat(65) },
     ],
     refinements: [
-      { body: { client: 'GA', freelancer: 'GA', milestones: [1] }, message: CREATE_CONTRACT_RULES.distinctParties },
-      { body: { client: 'GA', freelancer: 'GB', milestones: [1], templateId: 1 }, message: CREATE_CONTRACT_RULES.notBoth },
-      { body: { client: 'GA', freelancer: 'GB' }, message: CREATE_CONTRACT_RULES.oneOf },
-      { body: { client: 'GA', freelancer: 'GB', milestones: [1], budget: 5 }, message: CREATE_CONTRACT_RULES.budgetOnlyWithTemplate },
+      { body: { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [1] }, message: CREATE_CONTRACT_RULES.distinctParties },
+      { body: { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [1], templateId: 1 }, message: CREATE_CONTRACT_RULES.notBoth },
+      { body: { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY' }, message: CREATE_CONTRACT_RULES.oneOf },
+      { body: { client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [1], budget: 5 }, message: CREATE_CONTRACT_RULES.budgetOnlyWithTemplate },
     ],
   },
   {
@@ -321,8 +325,8 @@ const bodyCases: BodyCase[] = [
   {
     op: 'post /api/v1/contracts/{id}/dispute',
     zod: DisputeBody,
-    valid: [{}, { raisedBy: 'GB' }, { raisedBy: 'GB', reason: 'late' }],
-    invalid: [{ raisedBy: '' }, { reason: 'x'.repeat(1001) }, { raisedBy: 'GB', severity: 'high' }],
+    valid: [{}, { raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY' }, { raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', reason: 'late' }],
+    invalid: [{ raisedBy: '' }, { reason: 'x'.repeat(1001) }, { raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', severity: 'high' }],
   },
   {
     op: 'post /api/v1/contracts/{id}/resolve',
@@ -343,38 +347,62 @@ const bodyCases: BodyCase[] = [
     invalid: [{ reason: 'changed my mind' }],
   },
   {
+    op: 'patch /api/v1/contracts/{id}',
+    zod: EditContractBody,
+    valid: [{ client: 'GA', title: 'Updated' }, { milestones: [100, { title: 'Phase 2', amount: '200' }] }, {}],
+    invalid: [{ title: 'x'.repeat(121) }, { milestones: [] }, { client: 'GA', extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/extend-deadline',
+    zod: ExtendDeadlineBody,
+    valid: [{ client: 'GA', fundingDeadline: '2027-01-01T00:00:00Z' }, { fundingDeadline: '2027-01-01T00:00:00Z' }],
+    invalid: [{}, { client: 'GA' }, { fundingDeadline: '2027-01-01T00:00:00Z', extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/reviews',
+    zod: CreateReviewBody,
+    valid: [{ reviewer: 'GA', rating: 5 }, { rating: 1, comment: 'Good work' }],
+    invalid: [{}, { rating: 0 }, { rating: 6 }, { rating: 4.5 }, { rating: 5, comment: 'x'.repeat(1001) }, { rating: 5, extra: true }],
+  },
+  {
+    op: 'post /api/v1/contracts/{id}/link',
+    zod: LinkEscrowBody,
+    valid: [{ escrowId: 'escrow-123' }],
+    invalid: [{}, { escrowId: '' }, { escrowId: 'escrow-123', extra: true }],
+  },
+  {
     op: 'post /api/v1/templates',
     zod: CreateTemplateBody,
     valid: [
-      { owner: 'GA', name: 'Three steps', mode: 'fixed', milestones: [{ amount: 100 }, { title: 'Final', amount: '200' }] },
-      { owner: 'GA', name: 'Halves', mode: 'percent', milestones: [{ percentBps: 5000 }, { percentBps: 5000 }] },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'Three steps', mode: 'fixed', milestones: [{ amount: 100 }, { title: 'Final', amount: '200' }] },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'Halves', mode: 'percent', milestones: [{ percentBps: 5000 }, { percentBps: 5000 }] },
     ],
     invalid: [
-      { owner: 'GA', name: 'x', mode: 'fixed' },
-      { owner: 'GA', name: 'x'.repeat(81), mode: 'fixed', milestones: [{ amount: 1 }] },
-      { owner: 'GA', name: 'x', mode: 'hourly', milestones: [{ amount: 1 }] },
-      { owner: 'GA', name: 'x', mode: 'percent', milestones: [{ percentBps: 10001 }] },
-      { owner: 'GA', name: 'x', mode: 'fixed', milestones: Array.from({ length: 21 }, () => ({ amount: 1 })) },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'fixed' },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x'.repeat(81), mode: 'fixed', milestones: [{ amount: 1 }] },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'hourly', milestones: [{ amount: 1 }] },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'percent', milestones: [{ percentBps: 10001 }] },
+      { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'fixed', milestones: Array.from({ length: 21 }, () => ({ amount: 1 })) },
     ],
     refinements: [
-      { body: { owner: 'GA', name: 'x', mode: 'fixed', milestones: [{ percentBps: 10000 }] }, message: TEMPLATE_RULES.matchMode },
-      { body: { owner: 'GA', name: 'x', mode: 'percent', milestones: [{ percentBps: 4000 }] }, message: TEMPLATE_RULES.percentSum },
+      { body: { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'fixed', milestones: [{ percentBps: 10000 }] }, message: TEMPLATE_RULES.matchMode },
+      { body: { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'x', mode: 'percent', milestones: [{ percentBps: 4000 }] }, message: TEMPLATE_RULES.percentSum },
     ],
   },
   {
     op: 'put /api/v1/templates/{id}',
     zod: UpdateTemplateBody,
-    valid: [{ owner: 'GA' }, { owner: 'GA', name: 'Renamed' }, { owner: 'GA', mode: 'fixed', milestones: [{ amount: 1 }] }],
-    invalid: [{ name: 'Renamed' }, { owner: 'GA', name: '' }, { owner: 'GA', milestones: [] }],
+    valid: [{ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }, { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: 'Renamed' }, { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', mode: 'fixed', milestones: [{ amount: 1 }] }],
+    invalid: [{ name: 'Renamed' }, { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', name: '' }, { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [] }],
     refinements: [
-      { body: { owner: 'GA', milestones: [{ amount: 1 }, { percentBps: 10000 }] }, message: TEMPLATE_RULES.updateNoMix },
+      { body: { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [{ amount: 1 }, { percentBps: 10000 }] }, message: TEMPLATE_RULES.updateNoMix },
     ],
   },
   {
     op: 'delete /api/v1/templates/{id}',
     zod: DeleteTemplateBody,
-    valid: [{ owner: 'GA' }],
-    invalid: [{}, { owner: '' }, { owner: 'GA', force: true }],
+    valid: [{ owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI' }],
+    invalid: [{}, { owner: '' }, { owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', force: true }],
   },
 ];
 
@@ -424,10 +452,12 @@ describe('request schemas match their zod validators', () => {
       jest.doMock('../src/validation/schemas', () => {
         const actual = jest.requireActual('../src/validation/schemas');
         const { z: zod } = jest.requireActual('zod');
+        const milestones25 = zod.array(actual.MilestoneItem).min(1).max(25);
         return {
           ...actual,
           RateBody: zod.object({ rating: zod.number().int().min(1).max(10) }).strict(),
-          Milestones: zod.array(actual.MilestoneItem).min(1).max(25),
+          Milestones: milestones25,
+          EditContractBody: actual.EditContractBody.extend({ milestones: milestones25.optional() }).strict(),
         };
       });
       spec = require('../src/openapi').openapi;
@@ -466,9 +496,13 @@ describe('request schemas match their zod validators', () => {
     expect(ListQuery.safeParse({ nope: '1' }).success).toBe(false);
   });
 
-  it('documents GET /templates owner from TemplateOwnerQuery', () => {
+  it('documents GET /templates query params from TemplateOwnerQuery', () => {
     const params = operation('get', '/api/v1/templates')?.parameters ?? [];
-    expect(params).toEqual([{ name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } }]);
+    expect(params).toEqual([
+      { name: 'owner', in: 'query', required: true, schema: { type: 'string', minLength: 1 } },
+      { name: 'limit', in: 'query', required: false, schema: { type: 'string', description: 'Page size (1–100, default 20)' } },
+      { name: 'cursor', in: 'query', required: false, schema: { type: 'string', description: 'Opaque cursor from a previous page.nextCursor' } },
+    ]);
     expect(TemplateOwnerQuery.safeParse({ owner: '' }).success).toBe(false);
   });
 });
