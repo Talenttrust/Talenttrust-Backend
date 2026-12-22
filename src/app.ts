@@ -335,6 +335,65 @@ export function createApp(
   ]);
   store.setMutationRecorder((action, result) => escrowMutationsTotal.inc({ action, result }));
 
+  // Event-driven parity checks: when the indexer emits `chain.event` for a linked
+  // escrow, debounce per contract and run checks asynchronously with bounded concurrency
+  // after `runOnce` returns so cron response time is unaffected.
+  const escrowEventParityChecksTotal = registry.counter(
+    'escrow_event_parity_checks_total',
+    'Total number of event-driven parity checks triggered by indexed chain events',
+    ['result'],
+  );
+  const eventParityDebounceMs = envInt('PARITY_EVENT_DEBOUNCE_MS', { default: 10, allowZero: true });
+  const eventParityConcurrency = envInt('PARITY_EVENT_CONCURRENCY', { default: 5 });
+  const eventParityTimers = new Map<number, NodeJS.Timeout>();
+  const eventParityQueue: number[] = [];
+  const eventParityQueued = new Set<number>();
+  let activeEventParityChecks = 0;
+
+  const drainEventParityQueue = () => {
+    while (activeEventParityChecks < eventParityConcurrency && eventParityQueue.length > 0) {
+      const contractId = eventParityQueue.shift()!;
+      eventParityQueued.delete(contractId);
+      activeEventParityChecks++;
+      void store
+        .checkParityAndEmitDrift(contractId, chainReader)
+        .then((parity) => {
+          escrowEventParityChecksTotal.inc({ result: parity.status });
+        })
+        .catch((err) => {
+          escrowEventParityChecksTotal.inc({ result: 'error' });
+          logger.warn('event_parity_check_failed', {
+            contractId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        })
+        .finally(() => {
+          activeEventParityChecks--;
+          drainEventParityQueue();
+        });
+    }
+  };
+
+  store.events.on((event) => {
+    if (event.eventType !== 'chain.event') return;
+    const escrowId = event.data.escrowId;
+    if (typeof escrowId !== 'string' || !escrowId) return;
+    const contract = store.findByEscrowId(escrowId);
+    if (!contract) return;
+    const existing = eventParityTimers.get(contract.id);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      eventParityTimers.delete(contract.id);
+      if (!eventParityQueued.has(contract.id)) {
+        eventParityQueued.add(contract.id);
+        eventParityQueue.push(contract.id);
+        drainEventParityQueue();
+      }
+    }, eventParityDebounceMs);
+    timer.unref?.();
+    eventParityTimers.set(contract.id, timer);
+  });
+
   // --- Rate limiting ---
   const rateLimiter = deps.rateLimiter ?? createRateLimiterFromEnv();
   const rateLimitedTotal = registry.counter('rate_limited_total', 'Total number of rate-limited requests', ['policy']);

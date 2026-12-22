@@ -498,6 +498,7 @@ function toPublic(c: InternalContract): EscrowContract {
 
 export class EscrowStore {
   private contracts = new Map<number, InternalContract>();
+  private contractsByEscrowId = new Map<string, number>();
   private reputation = new Map<string, ReputationRecord>();
   private clientReputation = new Map<string, ReputationRecord>();
   private leaderboardCache: LeaderboardCache | null = null;
@@ -759,6 +760,18 @@ export class EscrowStore {
     return toPublic(this.getInternal(id));
   }
 
+  /** O(1) lookup of a linked contract by its on-chain escrow id. */
+  findByEscrowId(escrowId: string): EscrowContract | undefined {
+    const id = this.contractsByEscrowId.get(escrowId);
+    if (id === undefined) return undefined;
+    const c = this.contracts.get(id);
+    if (!c || c.chain?.escrowId !== escrowId) {
+      this.contractsByEscrowId.delete(escrowId);
+      return undefined;
+    }
+    return toPublic(this.expireIfDue(c));
+  }
+
   create(input: {
     title?: unknown;
     client?: unknown;
@@ -890,6 +903,9 @@ export class EscrowStore {
     }
     if (c.status !== 'Created' || c.fundedAmount !== 0n) {
       throw new HttpError(409, 'contract_locked', 'Contract can only be withdrawn before funding');
+    }
+    if (c.chain?.escrowId) {
+      this.contractsByEscrowId.delete(c.chain.escrowId);
     }
     this.contracts.delete(id);
   }
@@ -1153,14 +1169,13 @@ export class EscrowStore {
       );
     }
 
-    for (const other of this.contracts.values()) {
-      if (other.id !== id && other.chain?.escrowId === escrowId) {
-        throw new HttpError(
-          409,
-          'chain_escrow_taken',
-          `On-chain escrow ${escrowId} is already linked to contract ${other.id}`,
-        );
-      }
+    const existingId = this.contractsByEscrowId.get(escrowId);
+    if (existingId !== undefined && existingId !== id && this.contracts.has(existingId)) {
+      throw new HttpError(
+        409,
+        'chain_escrow_taken',
+        `On-chain escrow ${escrowId} is already linked to contract ${existingId}`,
+      );
     }
 
     let result: import('./chain').ChainReaderResult | null;
@@ -1212,6 +1227,7 @@ export class EscrowStore {
 
     const now = this.nowIso();
     c.chain = { escrowId, linkedAt: now, lastVerifiedAt: now, status: 'in_sync', drift: [] };
+    this.contractsByEscrowId.set(escrowId, c.id);
     return this.touch(c);
   }
 
@@ -1289,6 +1305,36 @@ export class EscrowStore {
   }
 
   /**
+   * Check parity for a single linked contract and emit `contract.drift_detected`
+   * when drift is found. Shared by `reconcileParity` and event-driven parity checks.
+   */
+  async checkParityAndEmitDrift(
+    id: number,
+    chainReader: import('./chain').ChainReader,
+  ): Promise<{
+    status: 'in_sync' | 'drift';
+    drift: DriftItem[];
+    checkedAt: string;
+    latestLedger: number;
+  }> {
+    const parity = await this.checkParity(id, chainReader);
+    if (parity.status === 'drift') {
+      const c = this.contracts.get(id);
+      if (c) {
+        this.events.emit('contract.drift_detected', {
+          contractId: c.id,
+          escrowId: c.chain?.escrowId,
+          drift: parity.drift,
+          checkedAt: parity.checkedAt,
+          latestLedger: parity.latestLedger,
+          contract: publicContract(toPublic(c)),
+        });
+      }
+    }
+    return parity;
+  }
+
+  /**
    * Reconcile parity for all linked contracts with bounded concurrency and a
    * time budget. A chain failure for one contract is recorded and does not
    * abort the run. Emits `contract.drift_detected` for each drifted contract.
@@ -1330,7 +1376,7 @@ export class EscrowStore {
       let timer: NodeJS.Timeout | undefined;
       try {
         const parity = await Promise.race([
-          this.checkParity(c.id, chainReader),
+          this.checkParityAndEmitDrift(c.id, chainReader),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error('reconcile_time_budget_exceeded')), Math.max(1, budgetLeft));
           }),
@@ -1339,14 +1385,6 @@ export class EscrowStore {
         if (parity.status === 'drift') {
           drifted++;
           driftedContractIds.push(c.id);
-          this.events.emit('contract.drift_detected', {
-            contractId: c.id,
-            escrowId: c.chain?.escrowId,
-            drift: parity.drift,
-            checkedAt: parity.checkedAt,
-            latestLedger: parity.latestLedger,
-            contract: publicContract(toPublic(c)),
-          });
         } else {
           inSync++;
         }
@@ -1948,6 +1986,10 @@ export class EscrowStore {
   /** Replace all internal state from a validated snapshot. */
   importState(state: StoreInternalState): void {
     this.contracts = new Map(state.contracts.map((c) => [c.id, c]));
+    this.contractsByEscrowId = new Map();
+    for (const c of state.contracts) {
+      if (c.chain?.escrowId) this.contractsByEscrowId.set(c.chain.escrowId, c.id);
+    }
     this.templates = new Map(state.templates.map((t) => [t.id, t]));
     this.reputation = new Map(Object.entries(state.reputation).map(([k, v]) => [k, structuredClone(v)]));
     this.clientReputation = new Map(Object.entries(state.clientReputation).map(([k, v]) => [k, structuredClone(v)]));
