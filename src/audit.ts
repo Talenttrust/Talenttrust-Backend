@@ -11,7 +11,8 @@ export type AuditAction =
   | 'rate'
   | 'edit'
   | 'extend_deadline'
-  | 'withdraw';
+  | 'withdraw'
+  | 'expire';
 
 export interface AuditState {
   status: string;
@@ -97,14 +98,28 @@ interface ContractBucket {
   head: number;
 }
 
+/** Timeline order for audit entries: `at` ascending, then `seq` ascending. */
+function compareAuditTimeline(a: AuditEntry, b: AuditEntry): number {
+  const aTime = Date.parse(a.at);
+  const bTime = Date.parse(b.at);
+  const timeOrder = Number.isFinite(aTime) && Number.isFinite(bTime) ? aTime - bTime : a.at.localeCompare(b.at);
+  if (timeOrder !== 0) return timeOrder;
+  return a.seq - b.seq;
+}
+
 export class AuditStore {
   private ring: (AuditEntry | undefined)[];
   private head = 0;
   private count = 0;
   private byContract = new Map<number, ContractBucket>();
+  /** Contracts whose append-ordered bucket is not sorted by timeline order (e.g. a clock moved backwards). */
+  private unsortedTimeline = new Set<number>();
   private nextSeq = 1;
   private prevHash = '0'.repeat(64); // Genesis hash
   private truncatedBeforeSeq: number | null = null;
+  private verifiedSeq: number | null = null;
+  private verifiedHash: string | null = null;
+  private cachedVerifyResult: VerifyResult | null = null;
   constructor(private readonly maxEntries: number = config.auditMaxEntries) {
     if (!Number.isInteger(maxEntries) || maxEntries < 1) {
       throw new Error(`Invalid audit maxEntries: "${maxEntries}". Must be a positive integer.`);
@@ -153,6 +168,10 @@ export class AuditStore {
         if (!this.truncatedBeforeSeq) {
           this.truncatedBeforeSeq = evicted.seq;
         }
+        if (this.verifiedSeq !== null && evicted.seq >= this.verifiedSeq) {
+          this.verifiedSeq = null;
+          this.verifiedHash = null;
+        }
         this.evictFromContractIndex(evicted);
       }
     } else {
@@ -167,7 +186,13 @@ export class AuditStore {
       bucket = { entries: [], head: 0 };
       this.byContract.set(fullEntry.contractId, bucket);
     }
+    const previous = bucket.entries.length > 0 ? (bucket.entries[bucket.entries.length - 1] as AuditEntry) : undefined;
     bucket.entries.push(fullEntry);
+    if (previous && compareAuditTimeline(previous, fullEntry) > 0) {
+      this.unsortedTimeline.add(fullEntry.contractId);
+    }
+
+    this.cachedVerifyResult = null;
 
     return fullEntry;
   }
@@ -182,6 +207,7 @@ export class AuditStore {
 
       if (bucket.head === bucket.entries.length) {
         this.byContract.delete(evicted.contractId);
+        this.unsortedTimeline.delete(evicted.contractId);
       } else if (bucket.head >= 1024 && bucket.head * 2 >= bucket.entries.length) {
         bucket.entries = bucket.entries.slice(bucket.head);
         bucket.head = 0;
@@ -228,41 +254,106 @@ export class AuditStore {
   }
 
   /**
-   * Verify the integrity of the entire audit chain.
+   * Return up to `limit` entries for a contract after a position, using binary
+   * search over the contract bucket. `compareToPosition` must be monotonic over
+   * the entries (negative/zero before the position, positive after).
    */
-  verify(): VerifyResult {
+  getContractHistoryAfter(
+    contractId: number,
+    limit: number,
+    compareToPosition: (entry: AuditEntry) => number,
+  ): AuditEntry[] {
+    const bucket = this.byContract.get(contractId);
+    if (!bucket || limit <= 0) return [];
+
+    const { entries, head } = bucket;
+    if (this.unsortedTimeline.has(contractId)) {
+      // Rare fallback (clock moved backwards): restore timeline order before selecting.
+      return (entries.slice(head) as AuditEntry[])
+        .filter((entry) => compareToPosition(entry) > 0)
+        .sort(compareAuditTimeline)
+        .slice(0, limit);
+    }
+
+    let lo = head;
+    let hi = entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (compareToPosition(entries[mid] as AuditEntry) > 0) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return entries.slice(lo, lo + limit) as AuditEntry[];
+  }
+
+  /**
+   * Verify the integrity of the audit chain.
+   * By default, verifies incrementally from the last verified watermark and
+   * caches the result until the next append. Pass `{ full: true }` to force
+   * a complete rehash of all retained entries.
+   */
+  verify(options?: { full?: boolean }): VerifyResult {
+    const full = options?.full === true;
+
     if (this.count === 0) {
       return { valid: true, entries: 0, truncatedBeforeSeq: this.truncatedBeforeSeq, maxEntries: this.maxEntries };
     }
 
-    // If entries were evicted, start verification from the first retained entry's prevHash
+    if (!full && this.cachedVerifyResult !== null) {
+      return { ...this.cachedVerifyResult };
+    }
+
     const firstEntry = this.ring[this.head] as AuditEntry;
+    const lastEntry = this.ring[(this.head + this.count - 1) % this.maxEntries] as AuditEntry;
+
+    let startIndex = 0;
     let currentHash = this.truncatedBeforeSeq ? firstEntry.prevHash : '0'.repeat(64);
 
-    for (let i = 0; i < this.count; i++) {
+    if (
+      !full &&
+      this.verifiedSeq !== null &&
+      this.verifiedHash !== null &&
+      this.verifiedSeq >= firstEntry.seq &&
+      this.verifiedSeq <= lastEntry.seq
+    ) {
+      startIndex = this.verifiedSeq - firstEntry.seq + 1;
+      currentHash = this.verifiedHash;
+    }
+
+    for (let i = startIndex; i < this.count; i++) {
       const entry = this.ring[(this.head + i) % this.maxEntries] as AuditEntry;
       const { hash, ...withoutHash } = entry;
       const expectedHash = computeEntryHash({ ...withoutHash, prevHash: currentHash });
 
       if (hash !== expectedHash) {
-        return {
+        this.verifiedSeq = null;
+        this.verifiedHash = null;
+        const result: VerifyResult = {
           valid: false,
           entries: this.count,
           truncatedBeforeSeq: this.truncatedBeforeSeq,
           maxEntries: this.maxEntries,
           brokenAt: entry.seq,
         };
+        this.cachedVerifyResult = result;
+        return { ...result };
       }
 
       currentHash = hash;
     }
 
-    return {
+    this.verifiedSeq = lastEntry.seq;
+    this.verifiedHash = currentHash;
+    const result: VerifyResult = {
       valid: true,
       entries: this.count,
       truncatedBeforeSeq: this.truncatedBeforeSeq,
       maxEntries: this.maxEntries,
     };
+    this.cachedVerifyResult = result;
+    return { ...result };
   }
 
   /**
@@ -270,6 +361,10 @@ export class AuditStore {
    */
   getTruncatedBeforeSeq(): number | null {
     return this.truncatedBeforeSeq;
+  }
+
+  getMaxEntries(): number {
+    return this.maxEntries;
   }
 
   /**
@@ -293,11 +388,13 @@ export class AuditStore {
    */
   loadSnapshot(snapshot: AuditSnapshot): void {
     const entries = structuredClone(snapshot.entries);
-    const retained = entries.length > this.maxEntries ? entries.slice(-this.maxEntries) : entries;
+    const droppedCount = Math.max(0, entries.length - this.maxEntries);
+    const retained = droppedCount > 0 ? entries.slice(-this.maxEntries) : entries;
     this.ring = new Array<AuditEntry | undefined>(this.maxEntries);
     this.head = 0;
     this.count = retained.length;
     this.byContract.clear();
+    this.unsortedTimeline.clear();
     for (let i = 0; i < retained.length; i++) {
       const entry = retained[i];
       this.ring[i] = entry;
@@ -306,11 +403,23 @@ export class AuditStore {
         bucket = { entries: [], head: 0 };
         this.byContract.set(entry.contractId, bucket);
       }
+      const previous = bucket.entries.length > 0 ? (bucket.entries[bucket.entries.length - 1] as AuditEntry) : undefined;
       bucket.entries.push(entry);
+      if (previous && compareAuditTimeline(previous, entry) > 0) {
+        this.unsortedTimeline.add(entry.contractId);
+      }
     }
     this.nextSeq = snapshot.nextSeq;
     this.prevHash = snapshot.prevHash;
-    this.truncatedBeforeSeq = snapshot.truncatedBeforeSeq;
+    this.truncatedBeforeSeq =
+      droppedCount > 0
+        ? snapshot.truncatedBeforeSeq === null
+          ? entries[0].seq
+          : Math.min(snapshot.truncatedBeforeSeq, entries[0].seq)
+        : snapshot.truncatedBeforeSeq;
+    this.verifiedSeq = null;
+    this.verifiedHash = null;
+    this.cachedVerifyResult = null;
   }
 
   /**
@@ -324,6 +433,9 @@ export class AuditStore {
     const entry = this.ring[(this.head + offset) % this.maxEntries];
     if (entry && entry.seq === seq) {
       mutation(entry);
+      this.verifiedSeq = null;
+      this.verifiedHash = null;
+      this.cachedVerifyResult = null;
     }
   }
 }

@@ -1,7 +1,22 @@
 # Configuration
 
 This document describes environment-variable configuration for the TalentTrust
-backend. It currently focuses on the queue retry policy overrides.
+backend.
+
+## Idempotency storage
+
+The default in-memory idempotency store retains successful response snapshots
+for retries. Configure its retention window and capacity with:
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `IDEMPOTENCY_TTL_MS` | `86400000` (24 hours) | Positive integer TTL in milliseconds. Entries older than this are expired. |
+| `IDEMPOTENCY_MAX_ENTRIES` | `10000` | Positive integer maximum number of response snapshots retained. The least-recently-used entry is evicted when the cap is exceeded. |
+
+Both values must be positive integers. Invalid values fail fast when the app is
+created. Setting `IDEMPOTENCY_MAX_ENTRIES` lower than the deployment's retry
+volume reduces memory use but can allow retries to be applied again after older
+keys are evicted.
 
 ## Retry policy overrides
 
@@ -108,6 +123,56 @@ If `METRICS_HISTOGRAM_BUCKETS` is absent, empty, or fails validation, the
 service silently uses the built-in defaults. A `console.warn` message is
 emitted at startup listing the validation failure reason so operators can
 diagnose misconfiguration without causing a service outage.
+
+## Store snapshots
+
+When `STORE_SNAPSHOT_PATH` is set, the backend periodically persists in-memory
+state—contracts, templates, reputation, reviews, audit log, webhook
+subscriptions, and pending webhook deliveries—to a JSON snapshot file and
+restores it on startup.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `STORE_SNAPSHOT_PATH` | _(unset)_ | File path for atomic JSON store snapshots. |
+| `STORE_SNAPSHOT_INTERVAL_MS` | `30000` | Periodic flush interval in milliseconds (positive integer). |
+
+### Security warning
+
+> **Warning:** Snapshot files (schema version 2+) contain **webhook signing
+> secrets** (including active grace-period rotation secrets) and queued event
+> payloads in plaintext JSON.
+
+- Snapshots are written atomically with file mode `0600` (owner read/write only).
+- Ensure the snapshot file and its parent directory remain restricted (`chmod 600`
+  on the file) and are never committed to version control, served publicly, or
+  stored on world-readable volumes.
+- Schema version 1 snapshots (without a `webhooks` section) remain readable for
+  backward compatibility and load with an empty webhook state.
+
+## Rate limiting
+
+The HTTP rate limiter uses a pluggable async `RateLimitStore`
+(`src/rateLimit.ts`). By default it uses `MemoryRateLimitStore`, which keeps
+fixed-window counters per process. For multi-instance deployments, inject a
+shared `RedisRateLimitStore` (or another `RateLimitStore` implementation) via
+the `store` option of `RateLimiter` / the `rateLimiter` dependency of
+`createApp`; see `docs/request-limits-implementation.md` for the adapter
+contract.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `RATE_LIMIT_ENABLED` | `true` | Set to `false` to disable all rate limits. |
+| `RATE_LIMIT_DEFAULT_PER_MIN` | `120` | Requests per 60 s window for the default policy. |
+| `RATE_LIMIT_AUTH_PER_MIN` | `20` | Requests per 60 s window for `POST /api/v1/auth/token`. |
+| `RATE_LIMIT_TX_PER_MIN` | `60` | Requests per 60 s window for `/api/v1/tx/build` and `/api/v1/tx/submit`. |
+| `RATE_LIMIT_CHAIN_PER_MIN` | `60` | Requests per 60 s window for chain read routes. |
+
+A limit of `0` disables that policy. Limits must be non-negative integers;
+invalid values fail application startup.
+
+If the configured store throws, requests fail open (are allowed), the first
+error per instance is logged once at `warn` level, and each error increments
+`rate_limit_store_errors_total{policy}` on `/metrics`.
 
 ## Webhook retry runner
 
