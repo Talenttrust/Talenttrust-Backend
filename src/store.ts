@@ -1336,7 +1336,6 @@ export class EscrowStore {
     c.chain.lastVerifiedAt = now;
     c.chain.status = parityStatus;
     c.chain.drift = drift;
-    this.touch(c);
 
     return { status: parityStatus, drift, checkedAt: now, latestLedger: result.latestLedger };
   }
