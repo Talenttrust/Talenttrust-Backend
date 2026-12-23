@@ -136,6 +136,12 @@ restores it on startup.
 | `STORE_SNAPSHOT_PATH` | _(unset)_ | File path for atomic JSON store snapshots. |
 | `STORE_SNAPSHOT_INTERVAL_MS` | `30000` | Periodic flush interval in milliseconds (positive integer). |
 
+Both variables are optional and are read when `src/index.ts` starts. Leaving
+`STORE_SNAPSHOT_PATH` unset keeps the service in its default in-memory mode;
+setting it enables startup restore plus periodic and graceful-shutdown flushes.
+`STORE_SNAPSHOT_INTERVAL_MS` must be a positive integer. The same names are
+available as commented examples in [`.env.example`](../.env.example).
+
 ### Security warning
 
 > **Warning:** Snapshot files (schema version 2+) contain **webhook signing
