@@ -10,6 +10,10 @@ import { InMemoryEventStore } from '../src/indexer/store';
 import { IndexedEvent, escrowIdOf } from '../src/indexer/types';
 import { HttpError } from '../src/amount-error';
 import { parseNonNegativeInt } from '../src/config';
+import { EscrowStore } from '../src/store';
+import { ChainReader, ChainReaderResult, ChainUnavailableError, OnChainEscrow } from '../src/chain';
+import { createRegistry } from '../src/metrics';
+import cursorExpiredFixture from './fixtures/get-events-cursor-expired.json';
 
 class FakeServer {
   private events: Array<{
@@ -59,13 +63,13 @@ class FakeServer {
   }
 }
 
-function populateEvents(server: FakeServer, count: number) {
+function populateEvents(server: FakeServer, count: number, start = 0) {
   const symbol = xdr.ScVal.scvSymbol('created');
   const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
   const address = xdr.ScVal.scvString('GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
   const amount = nativeToScVal(100n, { type: 'u128' });
 
-  for (let i = 0; i < count; i++) {
+  for (let i = start; i < start + count; i++) {
     server.addEvent({
       id: `event-${i}`,
       ledger: 100 + i,
@@ -192,6 +196,40 @@ describe('EventIndexer', () => {
     expect(resume.processed).toBe(100);
     expect(store.getEventsStored()).toBe(150);
     expect(store.getCursor()).toBe('cursor-150');
+  });
+
+  it('resumes from the restored snapshot cursor after a restart', async () => {
+    const sourceStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer() as any;
+    const indexer = new EventIndexer(sourceStore, undefined);
+    (indexer as any).rpc = fakeServer;
+
+    populateEvents(fakeServer, 100);
+
+    const first = await indexer.runOnce({ limit: 50, maxPages: 1 });
+    expect(first.processed).toBe(50);
+    expect(sourceStore.getCursor()).toBe('cursor-50');
+
+    const snapshot = JSON.parse(JSON.stringify(sourceStore.exportState()));
+    const restoredStore = new InMemoryEventStore();
+    restoredStore.importState(snapshot);
+    expect(restoredStore.getCursor()).toBe('cursor-50');
+    expect(restoredStore.query({}).data).toEqual(sourceStore.query({}).data);
+
+    const seenCursors: Array<string | undefined> = [];
+    const originalGetEvents = fakeServer.getEvents.bind(fakeServer);
+    fakeServer.getEvents = async (opts: any) => {
+      seenCursors.push(opts.cursor);
+      return originalGetEvents(opts);
+    };
+
+    const restartedIndexer = new EventIndexer(restoredStore, undefined);
+    (restartedIndexer as any).rpc = fakeServer;
+    const next = await restartedIndexer.runOnce({ limit: 50, maxPages: 1 });
+    expect(seenCursors[0]).toBe('cursor-50');
+    expect(next.processed).toBe(50);
+    expect(restoredStore.getEventsStored()).toBe(100);
+    expect(restoredStore.getCursor()).toBe('cursor-100');
   });
 
   it('drains across 3 pages in a single run', async () => {
@@ -442,24 +480,75 @@ describe('EventIndexer', () => {
     });
   });
 
+  describe('latestLedger and lastIndexedLedger', () => {
+    it('returns null for both latestLedger and lastIndexedLedger before any run', () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      const state = indexer.getState();
+      expect(state.latestLedger).toBeNull();
+      expect(state.lastIndexedLedger).toBeNull();
+    });
+
+    it('reports latestLedger from RPC and lastIndexedLedger from highest event ledger after a run', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      const symbol = xdr.ScVal.scvSymbol('created');
+      const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
+      const address = xdr.ScVal.scvString('GTESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
+      const amount = nativeToScVal(100n, { type: 'u128' });
+
+      fakeServer.addEvent({
+        id: 'event-1',
+        ledger: 120,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'hash-1',
+        topic: [symbol, u64, address, address],
+        value: amount,
+      });
+      fakeServer.addEvent({
+        id: 'event-2',
+        ledger: 145,
+        ledgerClosedAt: '2024-01-01T00:00:05Z',
+        txHash: 'hash-2',
+        topic: [symbol, u64, address, address],
+        value: amount,
+      });
+      fakeServer.setLatestLedger(150);
+
+      await indexer.runOnce();
+
+      const state = indexer.getState();
+      expect(state.latestLedger).toBe(150);
+      expect(state.lastIndexedLedger).toBe(145);
+      expect(state.lagLedgers).toBe(5);
+    });
+  });
+
   describe('INDEXER_START_LEDGER and getStartLedger', () => {
     afterEach(() => {
       delete process.env.INDEXER_START_LEDGER;
+      delete process.env.INDEXER_RETENTION_LEDGERS;
     });
 
-    it('returns default 0 when unset', () => {
+    it('returns 1 when latest ledger is unavailable', () => {
       delete process.env.INDEXER_START_LEDGER;
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
-      expect(indexer.getStartLedger()).toBe(0);
+      expect(indexer.getStartLedger()).toBe(1);
       expect(Number.isNaN(indexer.getStartLedger())).toBe(false);
     });
 
-    it('returns default 0 when empty string', () => {
+    it('returns 1 when empty string', () => {
       process.env.INDEXER_START_LEDGER = '';
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
-      expect(indexer.getStartLedger()).toBe(0);
+      expect(indexer.getStartLedger()).toBe(1);
       expect(Number.isNaN(indexer.getStartLedger())).toBe(false);
     });
 
@@ -468,8 +557,50 @@ describe('EventIndexer', () => {
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
       (indexer as any).latestLedger = 20000;
-      // 20000 - 17280 = 2720
-      expect(indexer.getStartLedger()).toBe(2720);
+      expect(indexer.getStartLedger()).toBe(2820);
+    });
+
+    it('calls getLatestLedger before getEvents and sends the retention start ledger on the first run', async () => {
+      delete process.env.INDEXER_START_LEDGER;
+      delete process.env.INDEXER_RETENTION_LEDGERS;
+      const store = new InMemoryEventStore();
+      const indexer = new EventIndexer(store, undefined);
+      const calls: string[] = [];
+      let sentStartLedger: number | undefined;
+      (indexer as any).rpc = {
+        getLatestLedger: async () => {
+          calls.push('latest');
+          return { sequence: 20000 };
+        },
+        getEvents: async (options: any) => {
+          calls.push('events');
+          sentStartLedger = options.startLedger;
+          return { events: [], cursor: '', latestLedger: 20000 };
+        },
+      };
+
+      await indexer.runOnce();
+
+      expect(calls).toEqual(['latest', 'events']);
+      expect(sentStartLedger).toBe(2820);
+    });
+
+    it('uses INDEXER_RETENTION_LEDGERS for the first-run start ledger', () => {
+      delete process.env.INDEXER_START_LEDGER;
+      process.env.INDEXER_RETENTION_LEDGERS = '1000';
+      const store = new InMemoryEventStore();
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).latestLedger = 500;
+      expect(indexer.getStartLedger()).toBe(1);
+    });
+
+    it('validates INDEXER_RETENTION_LEDGERS', () => {
+      delete process.env.INDEXER_START_LEDGER;
+      for (const value of ['0', '-1', '12.5', 'abc']) {
+        process.env.INDEXER_RETENTION_LEDGERS = value;
+        const store = new InMemoryEventStore();
+        expect(() => new EventIndexer(store, undefined)).toThrow(/Invalid INDEXER_RETENTION_LEDGERS/);
+      }
     });
 
     it('returns parsed non-negative integer when set to a valid integer', () => {
@@ -540,6 +671,84 @@ describe('EventIndexer', () => {
           `Invalid INDEXER_START_LEDGER: "${val}". Must be a non-negative integer.`,
         );
       }
+    });
+  });
+
+  describe('cursor recovery', () => {
+    it('fixture describes the RPC out-of-range cursor error', () => {
+      expect(cursorExpiredFixture.error.code).toBe(-32602);
+      expect(cursorExpiredFixture.error.message).toMatch(/cursor/i);
+      expect(cursorExpiredFixture.error.message).toMatch(/retention|expired|too old|out of range/i);
+    });
+
+    it('clears an expired cursor, restarts from startLedger, and keeps deduplicating events', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      populateEvents(fakeServer, 3);
+      await indexer.runOnce();
+      expect(store.getEventsStored()).toBe(3);
+
+      // Event already indexed plus one new event after recovery.
+      populateEvents(fakeServer, 1, 3);
+      fakeServer.setLatestLedger(20000);
+
+      const calls: any[] = [];
+      const originalGetEvents = fakeServer.getEvents.bind(fakeServer);
+      let rejectCursorOnce = true;
+      fakeServer.getEvents = async (opts: any) => {
+        calls.push(opts);
+        if (opts.cursor === 'stale-cursor' && rejectCursorOnce) {
+          rejectCursorOnce = false;
+          throw Object.assign(new Error(cursorExpiredFixture.error.message), {
+            code: cursorExpiredFixture.error.code,
+          });
+        }
+        return originalGetEvents(opts);
+      };
+
+      store.setCursor('stale-cursor');
+      const result = await indexer.runOnce();
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0].cursor).toBe('stale-cursor');
+      expect(calls[0].startLedger).toBeUndefined();
+      expect(calls[1].cursor).toBeUndefined();
+      expect(calls[1].startLedger).toBe(20000 - 17280);
+
+      expect(result.processed).toBe(4);
+      expect(store.getCursor()).toBe('cursor-4');
+      expect(store.getEventsStored()).toBe(4);
+      const ids = store.query({ limit: 10 }).data.map((e) => e.id);
+      expect(new Set(ids).size).toBe(4);
+      expect(ids).toContain('event-3');
+
+      const state = indexer.getState();
+      expect(state.gapDetected).toBe(true);
+      expect(state.lastError).toBeNull();
+      expect(state.cursor).toBe('cursor-4');
+    });
+
+    it('leaves the cursor alone on network and 5xx errors', async () => {
+      const store = new InMemoryEventStore();
+      const fakeServer = new FakeServer() as any;
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      store.setCursor('cursor-0');
+      fakeServer.getEvents = async () => {
+        throw Object.assign(new Error('RPC 503 Service Unavailable'), { code: -32000 });
+      };
+
+      await expect(indexer.runOnce()).rejects.toThrow('RPC 503 Service Unavailable');
+      expect(store.getCursor()).toBe('cursor-0');
+
+      const state = indexer.getState();
+      expect(state.cursor).toBe('cursor-0');
+      expect(state.gapDetected).toBe(false);
+      expect(state.lastError).toBe('RPC 503 Service Unavailable');
     });
   });
 });
@@ -662,7 +871,7 @@ describe('InMemoryEventStore', () => {
         ...base,
         event: {
           type: 'Created',
-          data: { escrowId, client: 'C', freelancer: 'F', total: '100' },
+          data: { escrowId, client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKOVJA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKROWR', total: '100' },
         },
       };
     }
@@ -788,9 +997,187 @@ describe('InMemoryEventStore', () => {
     store.append(batch);
 
     expect(store.getEventsStored()).toBe(10_000);
+    expect(store.evictedCount).toBe(5);
+    expect(store.oldestLedger).toBe(5);
     expect(store.query({ escrowId: 'old-esc' }).data).toEqual([]);
     const newest = store.query({ limit: 1 });
     expect(newest.data[0].id).toBe('e-10004');
+  });
+
+  it('round-trips cursor, events, indexes, and exact bigint amounts through JSON', () => {
+    const BIG_AMOUNT = '340282366920938463463374607431768211455';
+    const store = new InMemoryEventStore();
+    store.append([
+      {
+        id: 'e-1',
+        ledger: 10,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-1',
+        event: {
+          type: 'Created',
+          data: { escrowId: 'esc-1', client: 'C', freelancer: 'F', total: BIG_AMOUNT },
+        },
+      },
+      {
+        id: 'e-2',
+        ledger: 11,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-2',
+        event: {
+          type: 'Deposit',
+          data: { escrowId: 'esc-1', amount: BIG_AMOUNT },
+        },
+      },
+      {
+        id: 'e-3',
+        ledger: 12,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: 'tx-3',
+        event: {
+          type: 'Paused',
+          data: { paused: true },
+        },
+      },
+    ]);
+    store.setCursor('cursor-42');
+
+    const snapshot = JSON.parse(JSON.stringify(store.exportState()));
+    const restored = new InMemoryEventStore();
+    restored.importState(snapshot);
+
+    expect(restored.getCursor()).toBe('cursor-42');
+    expect(restored.getEventsStored()).toBe(3);
+    expect(restored.query({}).data).toEqual(store.query({}).data);
+    expect(restored.query({ escrowId: 'esc-1' }).data).toEqual(store.query({ escrowId: 'esc-1' }).data);
+    expect(restored.query({ type: 'Deposit' }).data).toEqual(store.query({ type: 'Deposit' }).data);
+    expect(restored.query({ escrowId: 'esc-1', type: 'Deposit' }).data).toEqual(
+      store.query({ escrowId: 'esc-1', type: 'Deposit' }).data,
+    );
+
+    const deposit = restored.query({ type: 'Deposit' }).data[0];
+    expect(deposit.event).toEqual({
+      type: 'Deposit',
+      data: { escrowId: 'esc-1', amount: BIG_AMOUNT },
+    });
+
+    const firstPage = restored.query({ limit: 1 });
+    expect(firstPage.data.map((e) => e.id)).toEqual(['e-3']);
+    const secondPage = restored.query({ limit: 1, cursor: firstPage.nextCursor });
+    expect(secondPage.data.map((e) => e.id)).toEqual(['e-2']);
+
+    const filteredFirst = restored.query({ escrowId: 'esc-1', limit: 1 });
+    const filteredSecond = restored.query({
+      escrowId: 'esc-1',
+      limit: 1,
+      cursor: filteredFirst.nextCursor,
+    });
+    expect(filteredSecond.data.map((e) => e.id)).toEqual(['e-1']);
+  });
+
+  it('rejects malformed events during importState without changing existing state', () => {
+    const store = new InMemoryEventStore();
+    store.append([makeEvent('e-1', 1, 'Created', 'esc-1')]);
+
+    expect(() =>
+      store.importState({
+        cursor: null,
+        events: [
+          {
+            id: 'bad',
+            ledger: 1,
+            ledgerClosedAt: '2024-01-01T00:00:00Z',
+            txHash: 'tx-bad',
+            event: { type: 'Deposit', data: { escrowId: 'esc-1', amount: 123 } },
+          } as any,
+        ],
+      }),
+    ).toThrow(/Invalid event store state/);
+
+    expect(store.getEventsStored()).toBe(1);
+    expect(store.query({}).data.map((e) => e.id)).toEqual(['e-1']);
+  });
+
+  it('keeps only the newest maxEvents when configured via constructor option', () => {
+    const store = new InMemoryEventStore({ maxEvents: 3 });
+    expect(store.evictedCount).toBe(0);
+    expect(store.oldestLedger).toBeNull();
+
+    store.append([
+      makeEvent('e-1', 10, 'Created', 'esc-1'),
+      makeEvent('e-2', 20, 'Deposit', 'esc-1'),
+      makeEvent('e-3', 30, 'Created', 'esc-2'),
+      makeEvent('e-4', 40, 'Deposit', 'esc-2'),
+      makeEvent('e-5', 50, 'Paused'),
+    ]);
+
+    expect(store.getEventsStored()).toBe(3);
+    expect(store.evictedCount).toBe(2);
+    expect(store.oldestLedger).toBe(30);
+    expect(store.query({}).data.map((e) => e.id)).toEqual(['e-5', 'e-4', 'e-3']);
+
+    // Escrow and type indexes stay consistent after eviction
+    expect(store.query({ escrowId: 'esc-1' }).data).toEqual([]);
+    expect(store.query({ escrowId: 'esc-2' }).data.map((e) => e.id)).toEqual(['e-4', 'e-3']);
+    expect(store.query({ type: 'Created' }).data.map((e) => e.id)).toEqual(['e-3']);
+    expect(store.query({ type: 'Deposit' }).data.map((e) => e.id)).toEqual(['e-4']);
+    expect(store.query({ type: 'Paused' }).data.map((e) => e.id)).toEqual(['e-5']);
+    expect(() => store.query({ cursor: 'e-1' })).toThrow(HttpError);
+  });
+
+  it('rejects invalid maxEvents constructor option', () => {
+    expect(() => new InMemoryEventStore({ maxEvents: 0 })).toThrow('Invalid maxEvents');
+    expect(() => new InMemoryEventStore({ maxEvents: -5 })).toThrow('Invalid maxEvents');
+    expect(() => new InMemoryEventStore({ maxEvents: 1.5 })).toThrow('Invalid maxEvents');
+  });
+
+  describe('INDEXER_MAX_EVENTS environment variable', () => {
+    const originalEnv = process.env.INDEXER_MAX_EVENTS;
+
+    afterEach(() => {
+      if (originalEnv === undefined) {
+        delete process.env.INDEXER_MAX_EVENTS;
+      } else {
+        process.env.INDEXER_MAX_EVENTS = originalEnv;
+      }
+    });
+
+    it('defaults to 10000 when unset or empty', () => {
+      delete process.env.INDEXER_MAX_EVENTS;
+      let cfg!: typeof import('../src/config').config;
+      jest.isolateModules(() => {
+        cfg = require('../src/config').config;
+      });
+      expect(cfg.indexerMaxEvents).toBe(10_000);
+    });
+
+    it('sets the default limit for InMemoryEventStore', () => {
+      process.env.INDEXER_MAX_EVENTS = '2';
+      let StoreClass!: typeof import('../src/indexer/store').InMemoryEventStore;
+      jest.isolateModules(() => {
+        StoreClass = require('../src/indexer/store').InMemoryEventStore;
+      });
+      const store = new StoreClass();
+      store.append([
+        makeEvent('e-1', 1, 'Created', 'esc-1'),
+        makeEvent('e-2', 2, 'Deposit', 'esc-1'),
+        makeEvent('e-3', 3, 'Created', 'esc-2'),
+      ]);
+      expect(store.getEventsStored()).toBe(2);
+      expect(store.evictedCount).toBe(1);
+      expect(store.oldestLedger).toBe(2);
+      expect(store.query({}).data.map((e) => e.id)).toEqual(['e-3', 'e-2']);
+    });
+
+    it('fails fast for invalid INDEXER_MAX_EVENTS values', () => {
+      for (const bad of ['abc', '0', '-10', '3.5', '   ']) {
+        process.env.INDEXER_MAX_EVENTS = bad;
+        expect(() => {
+          jest.isolateModules(() => {
+            require('../src/config');
+          });
+        }).toThrow(`Invalid INDEXER_MAX_EVENTS: "${bad}"`);
+      }
+    });
   });
 
   it('escrowIdOf extracts escrowId only for escrow-scoped events', () => {
@@ -861,7 +1248,7 @@ describe('GET /chain/events validation', () => {
   it('rejects unknown cursor with 400 invalid_cursor', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const res = await request(app).get('/api/v1/chain/events?cursor=bad-cursor');
     expect(res.status).toBe(400);
@@ -871,7 +1258,7 @@ describe('GET /chain/events validation', () => {
   it('rejects unknown event type with 400 invalid_type', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const res = await request(app).get('/api/v1/chain/events?type=InvalidType');
     expect(res.status).toBe(400);
@@ -881,7 +1268,7 @@ describe('GET /chain/events validation', () => {
   it('validates valid type and cursor continue to paginate', async () => {
     const store = new InMemoryEventStore();
     const indexer = new EventIndexer(store);
-    const app = createApp(undefined, store, indexer);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
 
     const symbol = xdr.ScVal.scvSymbol('created');
     const u64 = xdr.ScVal.scvU64(xdr.Uint64.fromString('1'));
@@ -896,7 +1283,7 @@ describe('GET /chain/events validation', () => {
         txHash: 'hash-1',
         event: {
           type: 'Created',
-          data: { escrowId: '1', client: 'GA', freelancer: 'GB', total: '100' },
+          data: { escrowId: '1', client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', total: '100' },
         },
       },
       {
@@ -920,5 +1307,248 @@ describe('GET /chain/events validation', () => {
     expect(resValidCursor.status).toBe(200);
     expect(resValidCursor.body.data).toHaveLength(1);
     expect(resValidCursor.body.data[0].id).toBe('ev-1');
+  });
+});
+
+describe('Event-driven parity checks on indexed chain events', () => {
+  const TOKEN = 'CDEMOTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+  class SpyChainReader implements ChainReader {
+    public escrows = new Map<string, OnChainEscrow>();
+    public calls: string[] = [];
+    public fail = false;
+    public delayMs = 0;
+    public active = 0;
+    public maxActive = 0;
+
+    async getContract(escrowId: string): Promise<ChainReaderResult | null> {
+      this.calls.push(escrowId);
+      this.active++;
+      this.maxActive = Math.max(this.maxActive, this.active);
+      try {
+        if (this.delayMs > 0) {
+          await new Promise((r) => setTimeout(r, this.delayMs));
+        }
+        if (this.fail) {
+          throw new ChainUnavailableError('RPC down');
+        }
+        const contract = this.escrows.get(escrowId);
+        if (!contract) return null;
+        return { contract: JSON.parse(JSON.stringify(contract)), latestLedger: 500 };
+      } finally {
+        this.active--;
+      }
+    }
+  }
+
+  function addDepositEvent(server: FakeServer, id: string, escrowId: string, ledger: number) {
+    server.addEvent({
+      id,
+      ledger,
+      ledgerClosedAt: '2024-01-01T00:00:00Z',
+      txHash: `tx-${id}`,
+      topic: [xdr.ScVal.scvSymbol('deposit'), xdr.ScVal.scvU64(xdr.Uint64.fromString(escrowId))],
+      value: nativeToScVal(100n, { type: 'u128' }),
+    });
+  }
+
+  function addReleaseEvent(server: FakeServer, id: string, escrowId: string, ledger: number) {
+    server.addEvent({
+      id,
+      ledger,
+      ledgerClosedAt: '2024-01-01T00:00:00Z',
+      txHash: `tx-${id}`,
+      topic: [xdr.ScVal.scvSymbol('release'), xdr.ScVal.scvU64(xdr.Uint64.fromString(escrowId))],
+      value: xdr.ScVal.scvVec([xdr.ScVal.scvU32(0), nativeToScVal(100n, { type: 'u128' })]),
+    });
+  }
+
+  it('triggers one parity check and emits contract.drift_detected for a Deposit event on a linked escrow after runOnce returns', async () => {
+    const store = new EscrowStore();
+    const chainReader = new SpyChainReader();
+    const eventStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer();
+    const indexer = new EventIndexer(eventStore, undefined);
+    (indexer as any).rpc = fakeServer;
+
+    const c = store.create({ client: 'GA', freelancer: 'GB', token: TOKEN, milestones: [{ amount: 100 }] });
+    chainReader.escrows.set('101', {
+      client: 'GA',
+      freelancer: 'GB',
+      token: TOKEN,
+      totalAmount: '100',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '100', released: false }],
+      reputationIssued: false,
+    });
+    await store.linkEscrow(c.id, '101', chainReader);
+    chainReader.calls = [];
+
+    // Simulate on-chain deposit creating drift relative to API
+    chainReader.escrows.get('101')!.fundedAmount = '100';
+    chainReader.escrows.get('101')!.status = 'Funded';
+
+    const driftEvents: Array<Record<string, unknown>> = [];
+    store.events.on((ev) => {
+      if (ev.eventType === 'contract.drift_detected') driftEvents.push(ev.data);
+    });
+
+    createApp({ store, chainReader }, eventStore, indexer);
+
+    addDepositEvent(fakeServer, 'dep-1', '101', 101);
+    const result = await indexer.runOnce();
+    expect(result.processed).toBe(1);
+    // Parity check runs asynchronously after runOnce returns
+    expect(chainReader.calls).toHaveLength(0);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(chainReader.calls).toEqual(['101']);
+    expect(store.get(c.id).chain?.status).toBe('drift');
+    expect(driftEvents).toHaveLength(1);
+    expect(driftEvents[0].contractId).toBe(c.id);
+    expect(driftEvents[0].escrowId).toBe('101');
+  });
+
+  it('debounces multiple events for the same escrow in one run into a single parity check', async () => {
+    const store = new EscrowStore();
+    const chainReader = new SpyChainReader();
+    const eventStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer();
+    const indexer = new EventIndexer(eventStore, undefined);
+    (indexer as any).rpc = fakeServer;
+
+    const c = store.create({ client: 'GA', freelancer: 'GB', token: TOKEN, milestones: [{ amount: 100 }] });
+    chainReader.escrows.set('202', {
+      client: 'GA',
+      freelancer: 'GB',
+      token: TOKEN,
+      totalAmount: '100',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '100', released: false }],
+      reputationIssued: false,
+    });
+    await store.linkEscrow(c.id, '202', chainReader);
+    chainReader.calls = [];
+
+    createApp({ store, chainReader }, eventStore, indexer);
+
+    addDepositEvent(fakeServer, 'ev-1', '202', 201);
+    addReleaseEvent(fakeServer, 'ev-2', '202', 202);
+    addDepositEvent(fakeServer, 'ev-3', '202', 203);
+
+    const result = await indexer.runOnce();
+    expect(result.processed).toBe(3);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(chainReader.calls).toEqual(['202']);
+  });
+
+  it('ignores events for unlinked escrows', async () => {
+    const store = new EscrowStore();
+    const chainReader = new SpyChainReader();
+    const eventStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer();
+    const indexer = new EventIndexer(eventStore, undefined);
+    (indexer as any).rpc = fakeServer;
+
+    createApp({ store, chainReader }, eventStore, indexer);
+
+    addDepositEvent(fakeServer, 'unlinked-1', '999', 301);
+    const result = await indexer.runOnce();
+    expect(result.processed).toBe(1);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(chainReader.calls).toHaveLength(0);
+  });
+
+  it('counts chain reader failures and does not break indexing', async () => {
+    const store = new EscrowStore();
+    const chainReader = new SpyChainReader();
+    const eventStore = new InMemoryEventStore();
+    const fakeServer = new FakeServer();
+    const indexer = new EventIndexer(eventStore, undefined);
+    (indexer as any).rpc = fakeServer;
+    const registry = createRegistry();
+
+    const c = store.create({ client: 'GA', freelancer: 'GB', token: TOKEN, milestones: [{ amount: 100 }] });
+    chainReader.escrows.set('303', {
+      client: 'GA',
+      freelancer: 'GB',
+      token: TOKEN,
+      totalAmount: '100',
+      fundedAmount: '0',
+      releasedAmount: '0',
+      status: 'Created',
+      milestones: [{ index: 0, amount: '100', released: false }],
+      reputationIssued: false,
+    });
+    await store.linkEscrow(c.id, '303', chainReader);
+    chainReader.calls = [];
+    chainReader.fail = true;
+
+    createApp({ store, chainReader, registry }, eventStore, indexer);
+
+    addDepositEvent(fakeServer, 'fail-1', '303', 401);
+    const result = await indexer.runOnce();
+    expect(result.processed).toBe(1);
+    expect(eventStore.getEventsStored()).toBe(1);
+
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(chainReader.calls).toEqual(['303']);
+    expect(registry.exposition()).toContain('escrow_event_parity_checks_total{result="error"} 1');
+  });
+
+  it('caps parity check concurrency across multiple linked escrows', async () => {
+    const prevConcurrency = process.env.PARITY_EVENT_CONCURRENCY;
+    process.env.PARITY_EVENT_CONCURRENCY = '2';
+    try {
+      const store = new EscrowStore();
+      const chainReader = new SpyChainReader();
+      const eventStore = new InMemoryEventStore();
+      const fakeServer = new FakeServer();
+      const indexer = new EventIndexer(eventStore, undefined);
+      (indexer as any).rpc = fakeServer;
+
+      for (let i = 1; i <= 5; i++) {
+        const escrowId = String(500 + i);
+        const c = store.create({ client: 'GA', freelancer: 'GB', token: TOKEN, milestones: [{ amount: 100 }] });
+        chainReader.escrows.set(escrowId, {
+          client: 'GA',
+          freelancer: 'GB',
+          token: TOKEN,
+          totalAmount: '100',
+          fundedAmount: '0',
+          releasedAmount: '0',
+          status: 'Created',
+          milestones: [{ index: 0, amount: '100', released: false }],
+          reputationIssued: false,
+        });
+        await store.linkEscrow(c.id, escrowId, chainReader);
+        addDepositEvent(fakeServer, `conc-${i}`, escrowId, 500 + i);
+      }
+      chainReader.calls = [];
+      chainReader.delayMs = 20;
+
+      createApp({ store, chainReader }, eventStore, indexer);
+
+      const result = await indexer.runOnce();
+      expect(result.processed).toBe(5);
+
+      await new Promise((r) => setTimeout(r, 150));
+
+      expect(chainReader.calls).toHaveLength(5);
+      expect(chainReader.maxActive).toBeLessThanOrEqual(2);
+    } finally {
+      if (prevConcurrency === undefined) delete process.env.PARITY_EVENT_CONCURRENCY;
+      else process.env.PARITY_EVENT_CONCURRENCY = prevConcurrency;
+    }
   });
 });

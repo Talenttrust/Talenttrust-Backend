@@ -12,13 +12,13 @@ describe('funding deadlines and expiry', () => {
   let app: ReturnType<typeof createApp>;
 
   const create = (extra: Record<string, unknown> = {}) =>
-    request(app).post('/api/v1/contracts').send({ client: 'client', freelancer: 'freelancer', milestones: [{ amount: 100 }], ...extra });
+    request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [{ amount: 100 }], ...extra });
 
   beforeEach(() => {
     delete process.env.CRON_SECRET;
     now = START;
     store = new EscrowStore(() => new Date(now));
-    app = createApp(store);
+    app = createApp({ store });
   });
 
   describe('creation validation and lazy expiry', () => {
@@ -27,7 +27,7 @@ describe('funding deadlines and expiry', () => {
       expect(explicit.status).toBe(201);
       expect(explicit.body.fundingDeadline).toBe(new Date(START + DAY).toISOString());
 
-      const defaulted = await request(app).post('/api/v1/contracts').send({ client: 'c2', freelancer: 'f2', milestones: [100] });
+      const defaulted = await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKHULA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKINQQ', milestones: [100] });
       expect(defaulted.body.fundingDeadline).toBe(new Date(START + 14 * DAY).toISOString());
     });
 
@@ -66,9 +66,9 @@ describe('funding deadlines and expiry', () => {
     });
 
     it('preserves funded contracts and accounts for partial funding on expiry', async () => {
-      const fundedId = (await create({ client: 'funded-client', freelancer: 'funded-freelancer' })).body.id;
+      const fundedId = (await create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJXCWX', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJY3NH' })).body.id;
       await request(app).post(`/api/v1/contracts/${fundedId}/deposit`).send({ amount: 100 });
-      const partialId = (await create({ client: 'partial-client', freelancer: 'partial-freelancer' })).body.id;
+      const partialId = (await create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ2TFX', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ4L4H' })).body.id;
       await request(app).post(`/api/v1/contracts/${partialId}/deposit`).send({ amount: 40 });
       now = START + 14 * DAY;
 
@@ -111,8 +111,8 @@ describe('funding deadlines and expiry', () => {
     });
 
     it('sweeps multiple contracts and is idempotent', async () => {
-      const first = (await create({ client: 'cron-client-1', freelancer: 'cron-freelancer-1' })).body.id;
-      const second = (await create({ client: 'cron-client-2', freelancer: 'cron-freelancer-2' })).body.id;
+      const first = (await create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJ6DUX', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKBMSQ' })).body.id;
+      const second = (await create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKDE2A', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKF4DQ' })).body.id;
       now = START + 14 * DAY;
       const firstRun = await request(app).post('/api/cron/expire-contracts').set('Authorization', 'Bearer development-secret');
       expect(firstRun.status).toBe(200);
@@ -127,10 +127,10 @@ describe('funding deadlines and expiry', () => {
     it('allows only the client to extend to a later valid deadline', async () => {
       const id = (await create()).body.id;
       const deadline = new Date(START + 30 * DAY).toISOString();
-      const extended = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'client', fundingDeadline: deadline });
+      const extended = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', fundingDeadline: deadline });
       expect(extended.status).toBe(200);
       expect(extended.body.fundingDeadline).toBe(deadline);
-      const unauthorized = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'freelancer', fundingDeadline: new Date(START + 31 * DAY).toISOString() });
+      const unauthorized = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', fundingDeadline: new Date(START + 31 * DAY).toISOString() });
       expect(unauthorized.status).toBe(403);
     });
 
@@ -140,7 +140,7 @@ describe('funding deadlines and expiry', () => {
       'invalid',
     ])('rejects an invalid or non-later extension', async (fundingDeadline) => {
       const id = (await create()).body.id;
-      const response = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'client', fundingDeadline });
+      const response = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', fundingDeadline });
       expect(response.status).toBe(400);
       expect(response.body.error).toBe('invalid_deadline');
     });
@@ -148,7 +148,7 @@ describe('funding deadlines and expiry', () => {
     // Regression (found by tests/state-machine.fuzz.test.ts): terminal contracts
     // accepted an extension, bumping version/updatedAt and moving the deadline.
     it.each(['Completed', 'Resolved', 'Cancelled'] as const)('rejects extending a %s contract and leaves it unchanged', async (status) => {
-      const c = store.create({ client: 'client', freelancer: 'freelancer', milestones: [100] });
+      const c = store.create({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKM5BQ', milestones: [100] });
       if (status === 'Completed') {
         store.deposit(c.id, 100);
         store.release(c.id, 0);
@@ -163,7 +163,7 @@ describe('funding deadlines and expiry', () => {
 
       const response = await request(app)
         .post(`/api/v1/contracts/${c.id}/extend-deadline`)
-        .send({ client: 'client', fundingDeadline: new Date(START + 30 * DAY).toISOString() });
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', fundingDeadline: new Date(START + 30 * DAY).toISOString() });
       expect(response.status).toBe(409);
       expect(response.body.error).toBe('contract_not_active');
       expect(store.get(c.id)).toEqual(before);
@@ -172,9 +172,112 @@ describe('funding deadlines and expiry', () => {
     it('returns contract_expired when extending after lazy expiry', async () => {
       const id = (await create()).body.id;
       now = START + 14 * DAY;
-      const response = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'client', fundingDeadline: new Date(START + 30 * DAY).toISOString() });
+      const response = await request(app).post(`/api/v1/contracts/${id}/extend-deadline`).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKKFYA', fundingDeadline: new Date(START + 30 * DAY).toISOString() });
       expect(response.status).toBe(409);
       expect(response.body.error).toBe('contract_expired');
+    });
+  });
+
+  describe('expiry audit entries and contract.expired events', () => {
+    it('audits and emits contract.expired once per contract on the sweep', async () => {
+      process.env.CRON_SECRET = 'development-secret';
+      try {
+        const seen: any[] = [];
+        store.events.on((event) => {
+          if (event.eventType === 'contract.expired') seen.push(event);
+        });
+        const first = (await create({ client: 'sweep-client-1', freelancer: 'sweep-freelancer-1' })).body.id;
+        const second = (await create({ client: 'sweep-client-2', freelancer: 'sweep-freelancer-2' })).body.id;
+        now = START + 14 * DAY;
+
+        const firstRun = await request(app)
+          .post('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(firstRun.status).toBe(200);
+        expect(firstRun.body.expired).toEqual([first, second]);
+        expect(seen).toHaveLength(2);
+        expect(seen.map((event) => event.data.contract.id).sort()).toEqual([first, second].sort());
+        for (const event of seen) {
+          expect(event.data.contract.status).toBe('Expired');
+          expect(event.data.contract.expiredAt).toBe(new Date(now).toISOString());
+        }
+
+        const secondRun = await request(app)
+          .get('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(secondRun.body.expired).toEqual([]);
+        expect(seen).toHaveLength(2);
+
+        const history = await request(app).get(`/api/v1/contracts/${first}/history`).expect(200);
+        const expireEntry = history.body.data.find((entry: any) => entry.action === 'expire');
+        expect(expireEntry).toBeDefined();
+        expect(expireEntry.actor).toBeNull();
+        expect(expireEntry.before.status).toBe('Created');
+        expect(expireEntry.after.status).toBe('Expired');
+        expect(expireEntry.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '0',
+        });
+
+        const verify = await request(app).get('/api/v1/audit/verify').expect(200);
+        expect(verify.body.valid).toBe(true);
+      } finally {
+        delete process.env.CRON_SECRET;
+      }
+    });
+
+    it('lazy GET expiry emits once, records a null actor, and appears on the timeline', async () => {
+      process.env.CRON_SECRET = 'development-secret';
+      try {
+        const seen: any[] = [];
+        store.events.on((event) => {
+          if (event.eventType === 'contract.expired') seen.push(event);
+        });
+        const id = (await create({ client: 'partial-client', freelancer: 'partial-freelancer' })).body.id;
+        await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 40 });
+        now = START + 14 * DAY;
+
+        const expired = await request(app).get(`/api/v1/contracts/${id}`).expect(200);
+        expect(expired.body.status).toBe('Expired');
+        expect(seen).toHaveLength(1);
+        expect(seen[0].data.contract.id).toBe(id);
+        expect(seen[0].data.contract.refundableAmount).toBe(40);
+
+        // A second read does not emit again.
+        await request(app).get(`/api/v1/contracts/${id}`).expect(200);
+        expect(seen).toHaveLength(1);
+
+        const history = await request(app).get(`/api/v1/contracts/${id}/history`).expect(200);
+        const expireEntry = history.body.data.find((entry: any) => entry.action === 'expire');
+        expect(expireEntry).toBeDefined();
+        expect(expireEntry.actor).toBeNull();
+        expect(expireEntry.after.status).toBe('Expired');
+        expect(expireEntry.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '40',
+        });
+
+        const timeline = await request(app).get(`/api/v1/contracts/${id}/timeline`).expect(200);
+        const expireRecord = timeline.body.data.find((record: any) => record.type === 'expire');
+        expect(expireRecord).toBeDefined();
+        expect(expireRecord.source).toBe('api');
+        expect(expireRecord.payload.details).toEqual({
+          expiredAt: new Date(now).toISOString(),
+          refundableAmountUnits: '40',
+        });
+
+        // A later sweep does not repeat the event.
+        const sweep = await request(app)
+          .post('/api/cron/expire-contracts')
+          .set('Authorization', 'Bearer development-secret');
+        expect(sweep.body.expired).toEqual([]);
+        expect(seen).toHaveLength(1);
+
+        const verify = await request(app).get('/api/v1/audit/verify').expect(200);
+        expect(verify.body.valid).toBe(true);
+      } finally {
+        delete process.env.CRON_SECRET;
+      }
     });
   });
 
