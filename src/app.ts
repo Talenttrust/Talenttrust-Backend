@@ -1044,6 +1044,13 @@ export function createApp(
       return { ...rotated.subscription, secret: rotated.secret };
     }),
   );
+  webhookRouter.post(
+    '/:id/test',
+    wrap(async (req, res) => {
+      webhookAuth(req);
+      res.status(202).json(await webhooks.sendTest(req.params.id));
+    }),
+  );
   webhookRouter.get(
     '/:id/deliveries',
     wrap((req) => {
