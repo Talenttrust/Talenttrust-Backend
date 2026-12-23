@@ -595,6 +595,29 @@ export class WebhookManager {
     return publicDelivery(delivery);
   }
 
+  /**
+   * Send one signed `webhook.test` event to a subscription, ignoring its `events` filter
+   * (and its `active` flag), so an integrator can check their endpoint and signature
+   * verification before a real escrow event exists. One attempt only; the delivery is
+   * recorded in history and returned. 404 for an unknown subscription.
+   */
+  async sendTest(id: string): Promise<WebhookDelivery> {
+    const subscription = this.require(id);
+    const now = new Date(this.now()).toISOString();
+    const event: EscrowEvent = {
+      id: randomUUID(),
+      eventId: randomUUID(),
+      eventType: 'webhook.test',
+      timestamp: now,
+      data: { subscriptionId: subscription.id, test: true },
+    };
+    const body = JSON.stringify(event);
+    const delivery = this.recordDelivery(subscription, event.eventId, event.eventType, body);
+    // One attempt only: a failing test ping must not sit in a retry backoff before the response.
+    await this.attempt(subscription, delivery, body, 1);
+    return publicDelivery(delivery);
+  }
+
   private async deliver(subscription: WebhookSubscription, event: EscrowEvent): Promise<void> {
     const body = JSON.stringify(event);
     const delivery = this.recordDelivery(subscription, event.eventId, event.eventType, body);
@@ -674,6 +697,12 @@ export class WebhookManager {
     return delivery;
   }
 
+  private async attempt(
+    subscription: WebhookSubscription,
+    delivery: WebhookDelivery,
+    body: string,
+    maxAttempts: number = this.maxAttempts,
+  ): Promise<void> {
   private async attemptOnce(
     subscription: Pick<WebhookSubscription, 'url' | 'secret' | 'previousSecret' | 'previousExpiresAt'>,
     delivery: WebhookDelivery,
@@ -694,6 +723,7 @@ export class WebhookManager {
         this.now(),
       );
 
+    while (delivery.attempts < maxAttempts) {
           this.recordSuccess(subscription);
       const response = await this.httpClient(
         url,
@@ -727,6 +757,7 @@ export class WebhookManager {
       delivery.lastError = error instanceof Error ? error.message : 'delivery failed';
     }
 
+      if (delivery.attempts < maxAttempts) {
     if (delivery.attempts < this.maxAttempts) {
       const base = Math.min(30_000, 1_000 * 2 ** (delivery.attempts - 1));
       const backoff = Math.round(base * (1 + (this.random() * 2 - 1) * 0.1));

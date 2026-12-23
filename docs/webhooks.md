@@ -92,6 +92,31 @@ Generates a new `whsec_<base64>` signing secret for the subscription and updates
 
 **Response (`200 OK`):** `WebhookSubscriptionPublic` plus the new `secret`.
 
+### `POST /api/v1/webhook-subscriptions/:id/test`
+
+Sends one signed `webhook.test` event to the subscription endpoint, so an integrator can check their receiver and signature verification right after creating a subscription or rotating its secret.
+
+The test event ignores the subscription `events` filter and is sent even while the subscription is `active: false`. It uses the normal signing path, so `X-Signature`, `X-Timestamp` and the other delivery headers are the same as for a real event. Exactly one attempt is made (no retries), and the delivery is recorded in history with `eventType: "webhook.test"`.
+
+**Response (`202 Accepted`):** the resulting `WebhookDelivery` record.
+
+```json
+{
+  "id": "0b5f7a44-2f0c-4d1e-9a51-6c1b2a0f9e77",
+  "subscriptionId": "87654321-4321-4321-4321-987654321def",
+  "eventId": "5d0c4f6b-1c1e-4b0f-8f4a-0d1f4c8a2b31",
+  "eventType": "webhook.test",
+  "status": "success",
+  "attempts": 1,
+  "statusCode": 200,
+  "nextAttemptAt": null,
+  "createdAt": "2026-07-26T10:05:00.000Z",
+  "updatedAt": "2026-07-26T10:05:00.000Z"
+}
+```
+
+A failed test (for example `statusCode: 500`) is returned with `status: "failed"`, `attempts: 1` and `lastError` set; the endpoint does not retry.
+
 ### `GET /api/v1/webhook-subscriptions/:id/deliveries`
 
 Returns recent delivery attempts for a subscription, ordered newest-first.
@@ -140,6 +165,7 @@ Supported event types (`WEBHOOK_EVENT_TYPES` in `src/events.ts`):
 - `reputation.issued`
 - `reputation.updated`
 - `contract.drift_detected`
+- `webhook.test` — sent only by `POST /api/v1/webhook-subscriptions/:id/test`; it is not emitted by escrow mutations, so no subscription needs to list it.
 
 Subscriptions may also specify `"*"` to receive all event types.
 

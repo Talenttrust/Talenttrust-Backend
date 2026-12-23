@@ -1819,3 +1819,114 @@ describe('background webhook retry runner (Issue #1815)', () => {
     expect(cron!.schedule).toMatch(/^\S+ \S+ \S+ \S+ \S+$/);
   });
 });
+
+describe('webhook test delivery (POST /:id/test)', () => {
+  it('sends one signed webhook.test event even when the filter excludes it and the subscription is paused', async () => {
+    const resolver = async () => [{ address: '93.184.216.34', family: 4 }];
+    const calls: Array<{ body: string; headers: Record<string, string> }> = [];
+    const client = jest.fn(async (_url: URL, body: string, headers: Record<string, string>) => {
+      calls.push({ body, headers });
+      return { statusCode: 204 };
+    });
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, resolver });
+    const created = await manager.create({ url: 'https://hooks.example.com/hook', events: ['milestone.released'] });
+    await manager.update(created.subscription.id, { active: false });
+
+    const delivery = await manager.sendTest(created.subscription.id);
+
+    expect(client).toHaveBeenCalledTimes(1);
+    const [{ body, headers }] = calls;
+    expect(JSON.parse(body)).toMatchObject({
+      eventType: 'webhook.test',
+      data: { subscriptionId: created.subscription.id, test: true },
+    });
+    expect(headers['X-Event-Type']).toBe('webhook.test');
+    expect(verifyWebhookSignature(created.secret, headers, body)).toBe(true);
+    expect(delivery).toMatchObject({ eventType: 'webhook.test', status: 'success', attempts: 1, statusCode: 204 });
+    expect(manager.history(created.subscription.id)).toEqual([
+      expect.objectContaining({ id: delivery.id, eventId: delivery.eventId, eventType: 'webhook.test' }),
+    ]);
+  });
+
+  it('makes exactly one attempt and never retries or sleeps', async () => {
+    const resolver = async () => [{ address: '93.184.216.34', family: 4 }];
+    const client = jest.fn(async () => ({ statusCode: 500 }));
+    const sleeps = jest.fn(async () => undefined);
+    const events = new StoreEventEmitter();
+    const manager = new WebhookManager(events, { httpClient: client, sleep: sleeps, resolver });
+    const created = await manager.create({ url: 'https://hooks.example.com/hook', events: ['*'] });
+
+    const delivery = await manager.sendTest(created.subscription.id);
+
+    expect(client).toHaveBeenCalledTimes(1);
+    expect(sleeps).not.toHaveBeenCalled();
+    expect(delivery).toMatchObject({ status: 'failed', attempts: 1, statusCode: 500, lastError: 'HTTP 500' });
+    expect(delivery.nextAttemptAt).toBeNull();
+  });
+
+  it('returns 404 for an unknown subscription', async () => {
+    const manager = new WebhookManager(new StoreEventEmitter(), { httpClient: jest.fn() });
+    await expect(manager.sendTest('missing')).rejects.toMatchObject({ status: 404, code: 'webhook_not_found' });
+  });
+
+  it('returns 202 with the delivery, delivers a signed request, and lists it in history', async () => {
+    const token = 'test-admin-token';
+    const auth = { Authorization: `Bearer ${token}` };
+    const received: Array<{ body: string; headers: http.IncomingHttpHeaders }> = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => { received.push({ body, headers: req.headers }); res.statusCode = 200; res.end('ok'); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve));
+    const port = (server.address() as { port: number }).port;
+    process.env.WEBHOOK_ADMIN_TOKEN = token;
+    try {
+      const app = createApp(new EscrowStore());
+      const created = await request(app)
+        .post('/api/v1/webhook-subscriptions')
+        .set(auth)
+        .send({ url: `http://localhost:${port}/hook`, events: ['contract.created'] })
+        .expect(201);
+
+      const response = await request(app)
+        .post(`/api/v1/webhook-subscriptions/${created.body.id}/test`)
+        .set(auth)
+        .expect(202);
+
+      expect(response.body).toMatchObject({ eventType: 'webhook.test', status: 'success', attempts: 1 });
+      await waitFor(() => received.length === 1);
+      expect(received[0].headers['x-event-type']).toBe('webhook.test');
+      expect(
+        verifyWebhookSignature(created.body.secret, received[0].headers as Record<string, string>, received[0].body),
+      ).toBe(true);
+
+      const history = await request(app)
+        .get(`/api/v1/webhook-subscriptions/${created.body.id}/deliveries`)
+        .set(auth)
+        .expect(200);
+      expect(history.body.data).toEqual([
+        expect.objectContaining({ id: response.body.id, eventType: 'webhook.test', status: 'success' }),
+      ]);
+    } finally {
+      delete process.env.WEBHOOK_ADMIN_TOKEN;
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+
+  it('returns 401 without a token and 404 for an unknown subscription', async () => {
+    process.env.WEBHOOK_ADMIN_TOKEN = 'test-admin-token';
+    try {
+      const app = createApp(new EscrowStore());
+      await request(app).post('/api/v1/webhook-subscriptions/missing/test').expect(401);
+      await request(app)
+        .post('/api/v1/webhook-subscriptions/missing/test')
+        .set('Authorization', 'Bearer test-admin-token')
+        .expect(404)
+        .expect(({ body }) => expect(body.error).toBe('webhook_not_found'));
+    } finally {
+      delete process.env.WEBHOOK_ADMIN_TOKEN;
+    }
+  });
+});

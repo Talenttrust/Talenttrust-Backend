@@ -14,6 +14,7 @@ export const WEBHOOK_EVENT_TYPES = [
   'reputation.updated',
   'contract.drift_detected',
   'chain.event',
+  'webhook.test',
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];

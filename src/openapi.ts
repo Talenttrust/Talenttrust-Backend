@@ -453,6 +453,25 @@ const spec = {
         responses: { 200: { description: 'New secret; returned only once' }, 401: { description: 'Unauthorized' }, 404: { description: 'Not found' } },
       },
     },
+    '/api/v1/webhook-subscriptions/{id}/test': {
+      post: {
+        tags: ['Webhooks'],
+        summary: 'Send a signed test event to a subscription',
+        description:
+          'Delivers one signed `webhook.test` event to the subscription endpoint, ignoring the ' +
+          'subscription `events` filter (it is also sent while the subscription is inactive). The test uses ' +
+          'the normal signing path, so `X-Signature`, `X-Timestamp` and the other delivery headers match a real ' +
+          'escrow event. Exactly one attempt is made (no retries) and the resulting delivery is recorded in ' +
+          'delivery history under `eventType: "webhook.test"` and returned.',
+        security: [{ webhookAdmin: [] }],
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          202: { description: 'Test delivery attempted; the delivery record is returned', content: json({ $ref: '#/components/schemas/WebhookDelivery' }) },
+          401: errorResponse('Missing or invalid admin token'),
+          404: errorResponse('Unknown subscription (webhook_not_found), or webhooks are not configured'),
+        },
+      },
+    },
     '/api/v1/webhook-subscriptions/{id}/deliveries': {
       get: {
         tags: ['Webhooks'],
