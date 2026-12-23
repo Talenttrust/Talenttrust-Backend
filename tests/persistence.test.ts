@@ -809,3 +809,116 @@ describe('restoreStore snapshot validation', () => {
     expect(restored.audit.verify().valid).toBe(true);
   });
 });
+
+describe('snapshot persistence status', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapshot-status-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test('starts empty, records the last success, and resets failures', () => {
+    jest.useFakeTimers();
+    try {
+      const fixedNow = Date.parse('2026-01-01T00:00:00.000Z');
+      const filePath = path.join(tmpDir, 'status.json');
+      const controller = startSnapshotPersistence(new EscrowStore(), {
+        filePath,
+        intervalMs: 1_000,
+        now: () => fixedNow,
+      });
+
+      expect(controller.status()).toEqual({
+        lastSuccessAt: null,
+        lastErrorAt: null,
+        lastError: null,
+        consecutiveFailures: 0,
+      });
+
+      jest.advanceTimersByTime(1_000);
+      expect(controller.status()).toEqual({
+        lastSuccessAt: '2026-01-01T00:00:00.000Z',
+        lastErrorAt: null,
+        lastError: null,
+        consecutiveFailures: 0,
+      });
+
+      controller.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('counts consecutive failed writes, logs them structurally, and recovers on the next success', () => {
+    jest.useFakeTimers();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const fixedNow = Date.parse('2026-01-01T00:00:00.000Z');
+      // A directory at the snapshot path makes every write fail.
+      const filePath = path.join(tmpDir, 'snapshot.json');
+      fs.mkdirSync(filePath);
+      const logger = { error: jest.fn() };
+      const controller = startSnapshotPersistence(new EscrowStore(), {
+        filePath,
+        intervalMs: 1_000,
+        now: () => fixedNow,
+        logger,
+      });
+
+      jest.advanceTimersByTime(1_000);
+      expect(controller.status()).toMatchObject({
+        lastSuccessAt: null,
+        lastErrorAt: '2026-01-01T00:00:00.000Z',
+        consecutiveFailures: 1,
+      });
+      expect(controller.status().lastError).toBeTruthy();
+
+      jest.advanceTimersByTime(1_000);
+      expect(controller.status().consecutiveFailures).toBe(2);
+
+      expect(logger.error).toHaveBeenCalledTimes(2);
+      expect(logger.error).toHaveBeenCalledWith('snapshot write failed', {
+        error: expect.any(String),
+        consecutiveFailures: 1,
+      });
+      expect(consoleError).not.toHaveBeenCalled();
+
+      // Remove the blocking directory: the next interval write succeeds and resets the counter.
+      fs.rmSync(filePath, { recursive: true, force: true });
+      jest.advanceTimersByTime(1_000);
+      expect(controller.status()).toMatchObject({
+        lastSuccessAt: '2026-01-01T00:00:00.000Z',
+        consecutiveFailures: 0,
+      });
+      expect(fs.existsSync(filePath)).toBe(true);
+
+      controller.stop();
+    } finally {
+      consoleError.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  test('reports a failed manual flush through status and rethrows', () => {
+    const filePath = path.join(tmpDir, 'flush.json');
+    fs.mkdirSync(filePath);
+    const logger = { error: jest.fn() };
+    const controller = startSnapshotPersistence(new EscrowStore(), {
+      filePath,
+      intervalMs: 60_000,
+      logger,
+    });
+
+    expect(() => controller.flush()).toThrow();
+    expect(controller.status().consecutiveFailures).toBe(1);
+    expect(controller.status().lastError).toBeTruthy();
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    // The final shutdown flush fails for the same reason; it must not throw out of stop() twice.
+    expect(() => controller.stop()).toThrow();
+    expect(controller.status().consecutiveFailures).toBe(2);
+  });
+});

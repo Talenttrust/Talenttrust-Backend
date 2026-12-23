@@ -47,6 +47,7 @@ if (require.main === module) {
   const indexer = new EventIndexer(eventStore);
   startServer({ app: createApp({ eventStore, eventIndexer: indexer }), port, timeouts, shutdownGraceMs });
   startServer({
+    app: createApp({ store, ...(snapshotController ? { snapshot: snapshotController } : {}) }, eventStore, indexer),
     app: createApp({ store, eventStore, eventIndexer: indexer }),
     app: createApp({ store, webhooks }, eventStore, indexer),
     port,

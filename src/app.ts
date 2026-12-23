@@ -15,7 +15,8 @@ import { parseApiKeysConfig, type ParsedApiKeys } from './auth/apiKeysConfig';
 import { authenticateScopedApiKey, requireScope, type ScopedApiKeyRequest } from './auth/scopedApiKeyMiddleware';
 import { SCOPES } from './auth/scopes';
 import { PauseGuard } from './pauseGuard';
-import { HealthService, createSorobanRpcClient, type HealthRpcClient } from './health';
+import { HealthService, createSorobanRpcClient, DEFAULT_SNAPSHOT_FAILURE_THRESHOLD, type HealthRpcClient } from './health';
+import type { SnapshotController } from './persistence';
 import { TxRelay } from './tx';
 import { InMemoryEventStore } from './indexer/store';
 import { EventIndexer } from './indexer/indexer';
@@ -156,6 +157,13 @@ export type AppDeps = {
   idempotencyStore?: IdempotencyStore;
   /** Require Idempotency-Key on mutating requests; defaults to IDEMPOTENCY_REQUIRED env var. */
   idempotencyRequired?: boolean;
+  /**
+   * Snapshot persistence controller. When set, `/health` reports `storage: 'snapshot'`
+   * and the write status, and `/health/ready` adds the `snapshot` check.
+   */
+  snapshot?: SnapshotController;
+  /** Consecutive failed snapshot writes before the readiness check fails (default 3). */
+  snapshotFailureThreshold?: number;
 };
 
 /**
@@ -209,6 +217,12 @@ export function createApp(deps: AppDeps = {}) {
           contractId: config.contractId,
           timeoutMs: deps.health?.timeoutMs,
           cacheMs: deps.health?.cacheMs,
+          ...(deps.snapshot
+            ? {
+                snapshot: () => deps.snapshot!.status(),
+                snapshotFailureThreshold: deps.snapshotFailureThreshold ?? DEFAULT_SNAPSHOT_FAILURE_THRESHOLD,
+              }
+            : {}),
         });
   let chainStatusReader = deps.chainStatusReader;
   const txRelay = deps.txRelay ?? new TxRelay();
@@ -550,7 +564,8 @@ export function createApp(deps: AppDeps = {}) {
       status: 'ok',
       version: config.version,
       uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
-      storage: 'in-memory',
+      storage: deps.snapshot ? 'snapshot' : 'in-memory',
+      ...(deps.snapshot ? { snapshot: deps.snapshot.status() } : {}),
       ...(() => {
         // Non-blocking: the last known pause state; a stale cache refreshes in the background.
         const pause = pauseGuard.peek();
