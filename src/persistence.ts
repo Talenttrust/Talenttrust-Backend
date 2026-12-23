@@ -397,14 +397,27 @@ export function startSnapshotPersistence(
     });
 
   let stopped = false;
+  // Version of the store at the last successful write; the store is restored from
+  // this file on boot, so the state at startup counts as already saved.
+  let savedVersion = store.stateVersion();
 
+  /** Write the snapshot unconditionally and remember the version that was written. */
   const flush = () => {
+    const version = store.stateVersion();
     writeSnapshotAtomic(options.filePath, store);
+    // Only a successful write marks the state as saved.
+    savedVersion = version;
+  };
+
+  /** Write only when the store changed since the last successful write. */
+  const flushIfChanged = () => {
+    if (store.stateVersion() === savedVersion) return;
+    flush();
   };
 
   const timer = setInterval(() => {
     try {
-      flush();
+      flushIfChanged();
     } catch (err) {
       onError(err);
     }
@@ -415,7 +428,7 @@ export function startSnapshotPersistence(
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
-    flush();
+    flushIfChanged();
   };
 
   return { flush, stop };

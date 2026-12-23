@@ -113,6 +113,7 @@ describe('store snapshot persistence', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -265,6 +266,110 @@ describe('store snapshot persistence', () => {
     loadSnapshotFile(filePath, afterShutdown);
     expect(afterShutdown.list().map((c) => c.title)).toEqual(['Before first tick', 'Before shutdown']);
     expect(afterShutdown.audit.verify().valid).toBe(true);
+  });
+
+  test('does not touch the snapshot file on idle intervals and writes after a change (fake timers)', () => {
+    jest.useFakeTimers();
+
+    const filePath = path.join(tmpDir, 'idle.json');
+    const store = new EscrowStore();
+    const controller = startSnapshotPersistence(store, { filePath, intervalMs: 1_000 });
+
+    // Idle store: no interval writes anything.
+    jest.advanceTimersByTime(60_000);
+    expect(fs.existsSync(filePath)).toBe(false);
+
+    store.create({
+      title: 'Dirty now',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 100 }],
+    });
+
+    jest.advanceTimersByTime(1_000);
+    expect(fs.existsSync(filePath)).toBe(true);
+
+    // Once saved, further idle intervals leave the file untouched.
+    const savedPayload = fs.readFileSync(filePath, 'utf8');
+    jest.advanceTimersByTime(60_000);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(savedPayload);
+
+    // stop() has nothing to flush either.
+    controller.stop();
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(savedPayload);
+  });
+
+  test('writes once per change and not on idle ticks in between (fake timers)', () => {
+    jest.useFakeTimers();
+    const writeSpy = jest.spyOn(fs, 'writeFileSync');
+
+    const filePath = path.join(tmpDir, 'changes.json');
+    const store = new EscrowStore();
+    startSnapshotPersistence(store, { filePath, intervalMs: 1_000 });
+
+    store.create({
+      title: 'First',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 100 }],
+    });
+
+    jest.advanceTimersByTime(1_000);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    jest.advanceTimersByTime(5_000);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    store.create({
+      title: 'Second',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 200 }],
+    });
+
+    jest.advanceTimersByTime(1_000);
+    expect(writeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test('retries a failed write on the next interval and does not mark the state as saved (fake timers)', () => {
+    jest.useFakeTimers();
+
+    const filePath = path.join(tmpDir, 'retry.json');
+    const store = new EscrowStore();
+
+    const onError = jest.fn();
+    const renameSpy = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    const controller = startSnapshotPersistence(store, { filePath, intervalMs: 1_000, onError });
+
+    store.create({
+      title: 'Needs saving',
+      client: CLIENT_A,
+      freelancer: FREELANCER_A,
+      token: TOKEN,
+      milestones: [{ title: 'M1', amount: 100 }],
+    });
+
+    jest.advanceTimersByTime(1_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(filePath)).toBe(false);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    // The failed temp file is cleaned up.
+    expect(fs.readdirSync(tmpDir)).toEqual([]);
+
+    jest.advanceTimersByTime(1_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(filePath)).toBe(true);
+
+    const restored = new EscrowStore();
+    loadSnapshotFile(filePath, restored);
+    expect(restored.list().map((c) => c.title)).toEqual(['Needs saving']);
+
+    controller.stop();
   });
 
   test('parseSnapshotIntervalMs defaults to 30000 and rejects invalid values', () => {

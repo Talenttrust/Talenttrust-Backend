@@ -512,6 +512,9 @@ export class EscrowStore {
   private templates = new Map<number, InternalTemplate>();
   private nextTemplateId = 1;
 
+  /** Monotonic counter bumped on every state change; snapshot persistence uses it as a dirty marker. */
+  private changeVersion = 0;
+
   private mutationRecorder: MutationRecorder = () => undefined;
   /** Append-only, hash-chained audit log of successful state transitions. */
   public audit: AuditStore = new AuditStore();
@@ -547,6 +550,7 @@ export class EscrowStore {
           this.mutationRecorder(action, err instanceof HttpError ? err.code : 'error');
           throw err;
         }
+        this.markChanged();
         this.mutationRecorder(action, 'ok');
         const affectedId = contractId ?? (result as { id: number }).id;
         this.recordAudit(action as AuditAction, affectedId, before, args);
@@ -584,6 +588,16 @@ export class EscrowStore {
         this.events.emit('reputation.issued', { contract, reputation: result as Record<string, unknown> });
         break;
     }
+  }
+
+  /** Monotonic marker of the last state change (cheap: a single counter read). */
+  stateVersion(): number {
+    return this.changeVersion;
+  }
+
+  /** Record that the store state changed, so snapshot persistence knows it must write. */
+  private markChanged(): void {
+    this.changeVersion += 1;
   }
 
   /**
@@ -692,6 +706,7 @@ export class EscrowStore {
   /** Lazily expire a still-unfunded contract whose funding deadline has passed; refunds partial funding. */
   private expireIfDue(c: InternalContract, now = this.now()): InternalContract {
     if (c.status === 'Created' && now.getTime() >= Date.parse(c.fundingDeadline)) {
+      this.markChanged();
       c.status = 'Expired';
       c.expiredAt = now.toISOString();
       const held = c.fundedAmount - c.releasedAmount;
@@ -813,6 +828,7 @@ export class EscrowStore {
       templateVersion: template?.version,
     };
     this.contracts.set(c.id, c);
+    this.markChanged();
     return toPublic(c);
   }
 
@@ -880,6 +896,7 @@ export class EscrowStore {
       throw new HttpError(409, 'contract_locked', 'Contract can only be withdrawn before funding');
     }
     this.contracts.delete(id);
+    this.markChanged();
   }
 
   /** Allowed actions for contract `id` per the shared state machine (`as` only affects the dispute party check). */
@@ -902,6 +919,7 @@ export class EscrowStore {
   private touch(c: InternalContract): EscrowContract {
     c.version += 1;
     c.updatedAt = this.nowIso();
+    this.markChanged();
     return toPublic(c);
   }
 
@@ -1767,6 +1785,7 @@ export class EscrowStore {
       updatedAt: now,
     };
     this.templates.set(t.id, t);
+    this.markChanged();
     return toPublicTemplate(t);
   }
 
@@ -1797,6 +1816,7 @@ export class EscrowStore {
     if (milestones) t.milestones = milestones;
     t.version += 1;
     t.updatedAt = this.nowIso();
+    this.markChanged();
     return toPublicTemplate(t);
   }
 
@@ -1804,6 +1824,7 @@ export class EscrowStore {
     const t = this.getInternalTemplate(id);
     if (t.owner !== owner) throw new HttpError(403, 'forbidden', 'Only the owner can delete this template');
     this.templates.delete(id);
+    this.markChanged();
   }
 
   /**
@@ -1945,6 +1966,7 @@ export class EscrowStore {
     this.nextTemplateId = state.nextTemplateId;
     this.invalidateLeaderboardCache();
     this.audit.loadSnapshot(state.audit);
+    this.markChanged();
   }
 
   /** Seed a few demo engagements so the API is explorable out of the box. */
