@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
+import { createLogger, type Logger } from './logger';
 import { AuditStore, type AuditSnapshot } from './audit';
 import {
   EscrowStore,
@@ -82,12 +83,32 @@ export interface StoreSnapshot {
 export interface SnapshotPersistenceOptions {
   filePath: string;
   intervalMs?: number;
+  /** Called after every failed write, in addition to the structured log line. */
   onError?: (err: unknown) => void;
+  /** Structured logger for write failures (defaults to the shared logger). */
+  logger?: Pick<Logger, 'error'>;
+  /** Clock for the status timestamps (tests inject one). */
+  now?: () => number;
+}
+
+/** Durability signals for GET /health and the readiness `snapshot` check. */
+export interface SnapshotStatus {
+  /** ISO-8601 time of the last successful write, or null before the first one. */
+  lastSuccessAt: string | null;
+  /** ISO-8601 time of the last failed write, or null if none failed. */
+  lastErrorAt: string | null;
+  /** Message of the last failed write, or null. */
+  lastError: string | null;
+  /** Failed writes since the last success (reset to 0 by a successful write). */
+  consecutiveFailures: number;
 }
 
 export interface SnapshotController {
+  /** Writes a snapshot now; throws when the write fails (the failure is still recorded). */
   flush: () => void;
   stop: () => void;
+  /** Last write outcome; a copy, so callers cannot mutate the controller state. */
+  status: () => SnapshotStatus;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -390,23 +411,53 @@ export function startSnapshotPersistence(
   options: SnapshotPersistenceOptions,
 ): SnapshotController {
   const intervalMs = options.intervalMs ?? DEFAULT_SNAPSHOT_INTERVAL_MS;
+  const now = options.now ?? Date.now;
+  const logger = options.logger ?? createLogger();
+  const status: SnapshotStatus = {
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastError: null,
+    consecutiveFailures: 0,
+  };
   const onError =
     options.onError ??
     ((err: unknown) => {
-      console.error('Snapshot persistence error:', err instanceof Error ? err.message : err);
+      // Structured log line instead of console.error, so writes show up in the log pipeline.
+      logger.error('snapshot write failed', {
+        error: err instanceof Error ? err.message : String(err),
+        consecutiveFailures: status.consecutiveFailures,
+      });
     });
 
   let stopped = false;
 
+  const recordSuccess = () => {
+    status.lastSuccessAt = new Date(now()).toISOString();
+    status.consecutiveFailures = 0;
+  };
+
+  const recordFailure = (err: unknown) => {
+    status.lastErrorAt = new Date(now()).toISOString();
+    status.lastError = err instanceof Error ? err.message : String(err);
+    status.consecutiveFailures += 1;
+    onError(err);
+  };
+
   const flush = () => {
-    writeSnapshotAtomic(options.filePath, store);
+    try {
+      writeSnapshotAtomic(options.filePath, store);
+      recordSuccess();
+    } catch (err) {
+      recordFailure(err);
+      throw err;
+    }
   };
 
   const timer = setInterval(() => {
     try {
       flush();
-    } catch (err) {
-      onError(err);
+    } catch {
+      // Already recorded and logged; the interval must keep running to retry.
     }
   }, intervalMs);
   timer.unref();
@@ -418,5 +469,5 @@ export function startSnapshotPersistence(
     flush();
   };
 
-  return { flush, stop };
+  return { flush, stop, status: () => ({ ...status }) };
 }

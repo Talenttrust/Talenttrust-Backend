@@ -2320,7 +2320,21 @@ const spec = {
           status: { type: 'string', enum: ['ok'] },
           version: { type: 'string' },
           uptimeSeconds: { type: 'integer', minimum: 0 },
-          storage: { type: 'string' },
+          storage: {
+            type: 'string',
+            enum: ['in-memory', 'snapshot'],
+            description: '`snapshot` when STORE_SNAPSHOT_PATH is configured, otherwise `in-memory`',
+          },
+          snapshot: {
+            type: 'object',
+            description: 'Snapshot persistence status; present only with snapshot persistence',
+            properties: {
+              lastSuccessAt: { type: 'string', format: 'date-time', nullable: true },
+              lastErrorAt: { type: 'string', format: 'date-time', nullable: true },
+              lastError: { type: 'string', nullable: true, description: 'Message of the last failed write' },
+              consecutiveFailures: { type: 'integer', minimum: 0, description: 'Failed writes since the last success' },
+            },
+          },
           paused: { type: 'boolean' },
           pauseSource: { type: 'string', enum: ['chain', 'env', 'none'] },
           timestamp: { type: 'string', format: 'date-time' },

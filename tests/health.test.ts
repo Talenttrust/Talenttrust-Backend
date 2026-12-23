@@ -246,3 +246,112 @@ describe('liveness and readiness probes', () => {
     });
   });
 });
+
+describe('snapshot persistence status in health probes', () => {
+  const controllerWith = (status: {
+    lastSuccessAt: string | null;
+    lastErrorAt: string | null;
+    lastError: string | null;
+    consecutiveFailures: number;
+  }) => ({ flush: () => undefined, stop: () => undefined, status: () => status });
+
+  const appWithSnapshot = (
+    status: Parameters<typeof controllerWith>[0],
+    options: { rpc?: HealthRpcClient; snapshotFailureThreshold?: number } = {},
+  ) =>
+    createApp({
+      store: new EscrowStore(),
+      snapshot: controllerWith(status),
+      snapshotFailureThreshold: options.snapshotFailureThreshold,
+      health: { rpc: options.rpc ?? fakeRpc() },
+    });
+
+  const healthyStatus = {
+    lastSuccessAt: '2026-12-23T10:00:00.000Z',
+    lastErrorAt: null,
+    lastError: null,
+    consecutiveFailures: 0,
+  };
+
+  it('reports storage snapshot and the last success on GET /health', async () => {
+    const res = await request(appWithSnapshot(healthyStatus)).get('/health');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      status: 'ok',
+      storage: 'snapshot',
+      snapshot: {
+        lastSuccessAt: '2026-12-23T10:00:00.000Z',
+        lastErrorAt: null,
+        lastError: null,
+        consecutiveFailures: 0,
+      },
+    });
+  });
+
+  it('adds a passing snapshot check to /health/ready', async () => {
+    const res = await request(appWithSnapshot(healthyStatus)).get('/health/ready');
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('ready');
+    expect(Object.keys(res.body.checks).sort()).toEqual(['contract', 'network', 'rpc', 'snapshot', 'storage']);
+    expect(res.body.checks.snapshot).toMatchObject({ status: 'pass' });
+  });
+
+  it('warns after one failed write and fails after the default threshold of three', async () => {
+    const warn = await request(
+      appWithSnapshot({
+        ...healthyStatus,
+        lastErrorAt: '2026-12-23T10:01:00.000Z',
+        lastError: 'ENOSPC: no space left on device',
+        consecutiveFailures: 1,
+      }),
+    ).get('/health/ready');
+    expect(warn.status).toBe(200);
+    expect(warn.body.status).toBe('degraded');
+    expect(warn.body.checks.snapshot).toMatchObject({
+      status: 'warn',
+      detail: '1 consecutive snapshot write failure(s)',
+    });
+    // Fixed detail: the raw error and file path never reach the probe.
+    expect(JSON.stringify(warn.body)).not.toContain('ENOSPC');
+
+    const fail = await request(
+      appWithSnapshot({
+        ...healthyStatus,
+        lastErrorAt: '2026-12-23T10:02:00.000Z',
+        lastError: 'ENOSPC: no space left on device',
+        consecutiveFailures: 3,
+      }),
+    ).get('/health/ready');
+    expect(fail.status).toBe(503);
+    expect(fail.body.status).toBe('unready');
+    expect(fail.body.checks.snapshot).toMatchObject({
+      status: 'fail',
+      detail: '3 consecutive snapshot write failure(s)',
+    });
+  });
+
+  it('honours a lower snapshot failure threshold', async () => {
+    const res = await request(
+      appWithSnapshot(
+        { ...healthyStatus, lastErrorAt: '2026-12-23T10:01:00.000Z', lastError: 'EACCES', consecutiveFailures: 1 },
+        { snapshotFailureThreshold: 1 },
+      ),
+    ).get('/health/ready');
+
+    expect(res.status).toBe(503);
+    expect(res.body.checks.snapshot.status).toBe('fail');
+  });
+
+  it('keeps the output unchanged without snapshot persistence', async () => {
+    const app = appWith(fakeRpc());
+    const health = await request(app).get('/health');
+    expect(health.body.storage).toBe('in-memory');
+    expect(health.body.snapshot).toBeUndefined();
+
+    const ready = await request(app).get('/health/ready');
+    expect(ready.status).toBe(200);
+    expect(Object.keys(ready.body.checks).sort()).toEqual(['contract', 'network', 'rpc', 'storage']);
+  });
+});

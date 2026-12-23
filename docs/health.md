@@ -44,9 +44,11 @@ Schema (`Liveness`): exactly one property, `status`, always `"ok"`.
 ## GET /health/ready
 
 Readiness probe. `HealthService.ready()` runs four checks **in parallel**, each
-with its own timeout, and maps the aggregate result to an HTTP status.
+with its own timeout, and maps the aggregate result to an HTTP status. With
+snapshot persistence configured (`STORE_SNAPSHOT_PATH`), a fifth `snapshot`
+check runs too.
 
-### The four checks
+### The checks
 
 | Key | What it does | `pass` when | `fail` detail (fixed strings) |
 |---|---|---|---|
@@ -54,6 +56,10 @@ with its own timeout, and maps the aggregate result to an HTTP status.
 | `network` | Calls RPC `getNetwork` and compares the passphrase with the configured one | Passphrases match exactly | `passphrase mismatch: configured '<STELLAR_NETWORK>', rpc reported '<passphrase>'`, or `no passphrase known for network '<name>' (set STELLAR_NETWORK_PASSPHRASE)` |
 | `contract` | Calls RPC `getLedgerEntries` for the escrow contract's persistent instance ledger entry (`ESCROW_CONTRACT_ID`) | The ledger entry exists | `contract instance ledger entry not found` |
 | `storage` | Calls `store.list()` on the in-memory `EscrowStore` | The call does not throw | `store read failed` |
+| `snapshot` | Reads `SnapshotController.status()` from `src/persistence.ts` | No failed snapshot write since the last success | `'<n> consecutive snapshot write failure(s)'` — `warn` after one failure, `fail` after `snapshotFailureThreshold` failures (default `3`) |
+
+The `snapshot` check exists only when a controller is passed to `createApp`
+(`AppDeps.snapshot`). Without persistence the readiness output is unchanged.
 
 Every check also has two generic failure details:
 
@@ -200,7 +206,13 @@ when `/health/ready` would answer 503.
   status:        'ok';
   version:       string;            // config.version
   uptimeSeconds: number;            // whole seconds since createApp()
-  storage:       string;            // currently always "in-memory"
+  storage:       'in-memory' | 'snapshot'; // "snapshot" when STORE_SNAPSHOT_PATH is set
+  snapshot?: {                      // only with snapshot persistence
+    lastSuccessAt:  string | null;  // ISO-8601 time of the last successful write
+    lastErrorAt:    string | null;  // ISO-8601 time of the last failed write
+    lastError:      string | null;  // message of the last failed write
+    consecutiveFailures: number;    // failed writes since the last success
+  };
   paused:        boolean;           // last known pause state
   pauseSource:   'chain' | 'env' | 'none';
   timestamp:     string;            // ISO-8601 time of this response
@@ -210,6 +222,7 @@ when `/health/ready` would answer 503.
 
 | Field | Notes |
 |---|---|
+| `storage` / `snapshot` | `storage` is `snapshot` when a `SnapshotController` is passed to `createApp`; `snapshot` then carries the last write outcome. A failing periodic write updates `lastErrorAt`, `lastError` and `consecutiveFailures` and is logged through the structured logger, so probes can see that durability is lost instead of staying green. |
 | `paused` / `pauseSource` | From `PauseGuard.peek()` in `src/pauseGuard.ts`. Non-blocking: returns the cached state and, if the cache is older than `PAUSE_CHECK_TTL_MS`, refreshes it in the background. `env` means the `API_PAUSED=true` override; `chain` means the contract's `is_paused()` returned true (or the RPC failed with `PAUSE_FAIL_MODE=closed`); `none` means not paused. With `PAUSE_CHECK_CHAIN=false` only the env override is consulted. |
 | `checks` | The `checks` map of the most recent `/health/ready` run (`HealthService.lastReport()`). **Absent until `/health/ready` has run at least once** in this process. It does not trigger a run and may be stale. |
 
