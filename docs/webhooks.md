@@ -30,6 +30,7 @@ Creates a new webhook subscription and generates a signing secret (`whsec_<base6
 | `events` | `string[] \| string` | Yes* | One or more supported event types from `WEBHOOK_EVENT_TYPES` or `"*"` for all events. Duplicates are removed. |
 | `eventType` | `string[] \| string` | Yes* | Legacy alias accepted when `events` is omitted. |
 | `filter` | `object` | No | Optional delivery filter with `parties` (1–50 non-empty strings matching `contract.client` or `contract.freelancer`) and/or `contractIds` (1–50 positive safe integers matching `contract.id`). |
+| `ordered` | `boolean` | No | When `true`, deliveries for this subscription are sent strictly in FIFO sequence order (defaults to `false`). |
 
 \* Provide either `events` or `eventType`.
 
@@ -46,7 +47,9 @@ Returns the public subscription fields plus `secret` (returned only on creation 
     "parties": ["GCLIENTADDRESS..."],
     "contractIds": [1, 2]
   },
+  "ordered": false,
   "active": true,
+  "consecutiveFailures": 0,
   "createdAt": "2026-07-26T10:00:00.000Z",
   "updatedAt": "2026-07-26T10:00:00.000Z",
   "secret": "whsec_..."
@@ -71,8 +74,9 @@ Updates an existing subscription. All fields are optional:
 | --- | --- | --- |
 | `url` | `string` | Re-validated with `validateWebhookUrl`. |
 | `events` / `eventType` | `string[] \| string` | Replaces subscribed event types. |
-| `active` | `boolean` | Enables or pauses event delivery. |
+| `active` | `boolean` | Enables or pauses event delivery. Setting `true` re-enables an automatically disabled subscription, resets `consecutiveFailures`, and clears `disabledReason`. |
 | `filter` | `object \| null` | Replaces the filter, or removes it when set to `null`. |
+| `ordered` | `boolean` | Enables or disables per-subscription ordered FIFO delivery. |
 
 **Response (`200 OK`):** Updated `WebhookSubscriptionPublic`.
 
@@ -101,7 +105,7 @@ Returns recent delivery attempts for a subscription, ordered newest-first.
 
 **Response (`200 OK`):** `{ "data": [WebhookDelivery, ...] }`
 
-Each `WebhookDelivery` record contains: `id`, `subscriptionId`, `eventId`, `eventType`, `status`, `attempts`, optional `statusCode`, optional `lastError`, `createdAt`, and `updatedAt`.
+Each `WebhookDelivery` record contains: `id`, `subscriptionId`, `eventId`, `eventType`, `sequence`, `status`, `attempts`, optional `statusCode`, optional `lastError`, `createdAt`, and `updatedAt`.
 
 ## Error Responses
 
@@ -113,6 +117,7 @@ Errors follow RFC 9457 (`Content-Type: application/problem+json`) with `type`, `
 | `400` | `invalid_events` | Empty or unsupported event type. |
 | `400` | `invalid_filter` | Invalid `filter` shape, unknown keys, or invalid `parties`/`contractIds`. |
 | `400` | `invalid_active` | `active` is not a boolean. |
+| `400` | `invalid_ordered` | `ordered` is not a boolean. |
 | `400` | `invalid_limit` | `limit` query param is not an integer between `1` and `100`. |
 | `400` | `invalid_status` | `status` query param is not `pending`, `success`, or `failed`. |
 | `401` | `unauthorized` | Missing or invalid `Authorization: Bearer` token. |
@@ -130,6 +135,8 @@ Supported event types (`WEBHOOK_EVENT_TYPES` in `src/events.ts`):
 - `dispute.raised`
 - `dispute.resolved`
 - `contract.cancelled`
+- `contract.withdrawn`
+- `contract.expired` — emitted once when an unfunded contract passes its funding deadline (by a lazy read or the expire-contracts cron sweep)
 - `reputation.issued`
 - `reputation.updated`
 - `contract.drift_detected`
@@ -170,6 +177,7 @@ Every delivery sends:
 | `X-Event-Type` | `event.eventType` |
 | `X-Event-ID` | `event.eventId` |
 | `X-Delivery-ID` | Unique UUID for the `WebhookDelivery` record |
+| `X-Event-Sequence` | Monotonically increasing per-subscription sequence number (starting at `1`) |
 
 Receivers can verify signatures using `verifyWebhookSignature(secret, headers, rawBody, toleranceSec = 300)` exported from `src/webhooks.ts`:
 1. Parse `X-Timestamp` as an integer (milliseconds) and reject if `Math.abs(Date.now() - timestamp) > toleranceSec * 1000`.
@@ -186,7 +194,18 @@ Receivers can verify signatures using `verifyWebhookSignature(secret, headers, r
   - `4xx` except `408`, `425`, `429`: treated as permanent; retries stop immediately and delivery is marked `failed`.
   - `408`, `425`, `429`, `5xx`, timeouts, and network/DNS errors: retried until `maxAttempts` is reached, then marked `failed`.
 - **Backoff:** Exponential delay `min(30000, 1000 * 2^(attempt - 1))` ms with ±10% jitter. If the receiver returns a numeric non-negative `Retry-After` header (seconds), that value is used instead, capped at `30000` ms.
+- **When retries run:** A failed attempt is queued with a `nextAttemptAt` time; `WebhookManager.processDue()` sends every queued retry that is due. Two things call it:
+  - **Long-running server:** set `WEBHOOK_RETRY_INTERVAL_MS` (for example `1000`) and `createApp` starts an in-process runner that calls `processDue()` at that interval. The runner skips a tick while the previous one is still running, and it stops when the server shuts down. `0` (the default) disables it.
+  - **Vercel:** `vercel.json` schedules `GET /api/cron/deliver-webhooks` every minute. The endpoint requires `Authorization: Bearer $CRON_SECRET`, which Vercel sends automatically when `CRON_SECRET` is set. A retry can therefore wait up to about a minute past its `nextAttemptAt` on Vercel.
 - **Bounded history:** `WebhookManager` retains up to `1000` delivery records (`maxHistory`) in memory and evicts the oldest records when the cap is exceeded.
+- **Automatic disable:** After `WEBHOOK_DISABLE_AFTER_FAILURES` consecutive finally-failed deliveries (default `20`), the subscription becomes inactive, `disabledReason` is set to `"consecutive_failures"`, and a warning is logged. A success resets `consecutiveFailures`. Set `WEBHOOK_DISABLE_AFTER_FAILURES=0` to disable this feature.
+
+## Ordering Guarantees
+
+- **Per-subscription sequence numbers:** Every delivery for a subscription is assigned a monotonically increasing integer `sequence` starting at `1`, sent in the `X-Event-Sequence` header and recorded on the `WebhookDelivery` history record. Sequence numbers are independent per subscription and continue increasing even after older history entries are trimmed.
+- **Unordered subscriptions (default, `ordered: false`):** Deliveries are dispatched concurrently so a slow or failing event does not delay subsequent events. Consumers that need to reconstruct state can use `X-Event-Sequence` to detect gaps or reorder out-of-order arrivals.
+- **Ordered subscriptions (`ordered: true`):** Each ordered subscription uses a dedicated per-subscription FIFO queue. Delivery `N + 1` is not attempted until delivery `N` has either succeeded (`2xx`) or failed permanently (non-retryable `4xx` or `maxAttempts` exhausted). This holds in both inline retry mode and `queueRetriesOnly` (`processDue`) mode: while delivery `N` is pending a scheduled retry, later deliveries remain queued behind it.
+- **Subscription isolation:** Queues are strictly per subscription. A slow, retrying, or stuck ordered subscription never blocks or delays deliveries to any other ordered or unordered subscription.
 
 ## Related Documentation
 
