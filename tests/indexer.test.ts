@@ -533,21 +533,22 @@ describe('EventIndexer', () => {
   describe('INDEXER_START_LEDGER and getStartLedger', () => {
     afterEach(() => {
       delete process.env.INDEXER_START_LEDGER;
+      delete process.env.INDEXER_RETENTION_LEDGERS;
     });
 
-    it('returns default 0 when unset', () => {
+    it('returns 1 when latest ledger is unavailable', () => {
       delete process.env.INDEXER_START_LEDGER;
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
-      expect(indexer.getStartLedger()).toBe(0);
+      expect(indexer.getStartLedger()).toBe(1);
       expect(Number.isNaN(indexer.getStartLedger())).toBe(false);
     });
 
-    it('returns default 0 when empty string', () => {
+    it('returns 1 when empty string', () => {
       process.env.INDEXER_START_LEDGER = '';
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
-      expect(indexer.getStartLedger()).toBe(0);
+      expect(indexer.getStartLedger()).toBe(1);
       expect(Number.isNaN(indexer.getStartLedger())).toBe(false);
     });
 
@@ -556,8 +557,50 @@ describe('EventIndexer', () => {
       const store = new InMemoryEventStore();
       const indexer = new EventIndexer(store, undefined);
       (indexer as any).latestLedger = 20000;
-      // 20000 - 17280 = 2720
-      expect(indexer.getStartLedger()).toBe(2720);
+      expect(indexer.getStartLedger()).toBe(2820);
+    });
+
+    it('calls getLatestLedger before getEvents and sends the retention start ledger on the first run', async () => {
+      delete process.env.INDEXER_START_LEDGER;
+      delete process.env.INDEXER_RETENTION_LEDGERS;
+      const store = new InMemoryEventStore();
+      const indexer = new EventIndexer(store, undefined);
+      const calls: string[] = [];
+      let sentStartLedger: number | undefined;
+      (indexer as any).rpc = {
+        getLatestLedger: async () => {
+          calls.push('latest');
+          return { sequence: 20000 };
+        },
+        getEvents: async (options: any) => {
+          calls.push('events');
+          sentStartLedger = options.startLedger;
+          return { events: [], cursor: '', latestLedger: 20000 };
+        },
+      };
+
+      await indexer.runOnce();
+
+      expect(calls).toEqual(['latest', 'events']);
+      expect(sentStartLedger).toBe(2820);
+    });
+
+    it('uses INDEXER_RETENTION_LEDGERS for the first-run start ledger', () => {
+      delete process.env.INDEXER_START_LEDGER;
+      process.env.INDEXER_RETENTION_LEDGERS = '1000';
+      const store = new InMemoryEventStore();
+      const indexer = new EventIndexer(store, undefined);
+      (indexer as any).latestLedger = 500;
+      expect(indexer.getStartLedger()).toBe(1);
+    });
+
+    it('validates INDEXER_RETENTION_LEDGERS', () => {
+      delete process.env.INDEXER_START_LEDGER;
+      for (const value of ['0', '-1', '12.5', 'abc']) {
+        process.env.INDEXER_RETENTION_LEDGERS = value;
+        const store = new InMemoryEventStore();
+        expect(() => new EventIndexer(store, undefined)).toThrow(/Invalid INDEXER_RETENTION_LEDGERS/);
+      }
     });
 
     it('returns parsed non-negative integer when set to a valid integer', () => {
