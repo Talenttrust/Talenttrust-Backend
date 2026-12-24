@@ -66,6 +66,9 @@ export class EscrowStore {
   audit: AuditStore;
   private readonly ctx: StoreContext;
 
+  /** Monotonic counter bumped on every state change; snapshot persistence uses it as a dirty marker. */
+  private changeVersion = 0;
+
   constructor(
     clockOrOptions: Clock | StoreEventEmitter | { clock?: Clock; priorWeight?: number; events?: StoreEventEmitter } = () => new Date(),
   ) {
@@ -190,6 +193,7 @@ export class EscrowStore {
           ctx.mutationRecorder(action, err instanceof HttpError ? err.code : 'error');
           throw err;
         }
+        this.markChanged();
         ctx.mutationRecorder(action, 'ok');
         const affectedId = contractId ?? (result as { id: number }).id;
         ctx.recordAudit(action as AuditAction, affectedId, before, args);
@@ -213,6 +217,16 @@ export class EscrowStore {
       if (beforePublic) this.events.emit('contract.withdrawn', { contract: beforePublic });
       return;
     }
+
+  /** Monotonic marker of the last state change (cheap: a single counter read). */
+  stateVersion(): number {
+    return this.changeVersion;
+  }
+
+  /** Record that the store state changed, so snapshot persistence knows it must write. */
+  private markChanged(): void {
+    this.changeVersion += 1;
+  }
 
   /**
    * Run `fn` with the given actor/request id attached to any audit entries it
@@ -239,6 +253,7 @@ export class EscrowStore {
   }
 
   currentTime(): string {
+      this.markChanged();
       return currentTime(this.ctx);
       const before = this.auditState(c.id);
       this.recordAudit('expire', c.id, before, []);
@@ -317,10 +332,12 @@ export class EscrowStore {
     if (c.chain?.escrowId) {
       this.contractsByEscrowId.delete(c.chain.escrowId);
     }
+    this.markChanged();
   }
 
   /** Allowed actions for contract `id` per the shared state machine (`as` only affects the dispute party check). */
   allowedActions(id: number, as?: string): { status: ContractStatus; actions: AllowedAction[] } {
+    this.markChanged();
       return getAllowedActions(this.ctx, id, as);
   }
 
@@ -545,6 +562,7 @@ export class EscrowStore {
     if (ownerCount >= maxTemplates) {
       throw new HttpError(409, 'template_limit_reached', `Owner cannot have more than ${maxTemplates} templates`);
     }
+    this.markChanged();
   }
 
   /** Owner-only; bumps `version`. Contracts already created keep their copied milestones. */
@@ -553,10 +571,12 @@ export class EscrowStore {
     owner: unknown,
     input: { name?: unknown; description?: unknown; mode?: unknown; milestones?: unknown },
   ): Template {
+    this.markChanged();
       return updateTemplate(this.ctx, id, owner, input);
   }
 
   deleteTemplate(id: number, owner: unknown): void {
+    this.markChanged();
       deleteTemplate(this.ctx, id, owner);
   }
 
@@ -586,6 +606,7 @@ export class EscrowStore {
 
   /** Replace all internal state from a validated snapshot. */
   importState(state: StoreInternalState): void {
+    this.markChanged();
       importState(this.ctx, state);
     this.contractsByEscrowId = new Map();
     for (const c of state.contracts) {

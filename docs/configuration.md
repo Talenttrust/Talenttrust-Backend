@@ -1,6 +1,9 @@
 # Configuration
 
 This document describes environment-variable configuration for the TalentTrust
+backend. It covers the queue retry policy overrides, metrics histogram buckets,
+and store snapshot persistence.
+
 backend.
 
 ## Idempotency storage
@@ -69,6 +72,38 @@ RETRY_POLICY_BLOCKCHAIN_SYNC_MULTIPLIER=100
 RETRY_POLICY_CONTRACT_PROCESSING_DELAY=2000
 ```
 
+
+## Store snapshot persistence
+
+When `STORE_SNAPSHOT_PATH` is set, the server keeps the escrow store on disk and
+reloads it on boot. The snapshot is written atomically (temporary file, then
+rename), so a crash never leaves a half-written file.
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `STORE_SNAPSHOT_PATH` | unset (no persistence) | File the store is saved to and loaded from. |
+| `STORE_SNAPSHOT_INTERVAL_MS` | `30000` | How often the store is checked for unsaved changes, in milliseconds. Must be a positive integer. |
+
+### When the file is written
+
+The store keeps a change counter that goes up on every mutation. The periodic
+timer compares that counter with the last successful write and only rewrites the
+file when they differ. Idle intervals do not serialize the store and do not
+touch the snapshot file.
+
+The state loaded at startup counts as already saved, so an idle server does not
+rewrite the file it just read.
+
+A write that fails is reported through `onError` and is not recorded as saved,
+so the next interval retries it. A graceful shutdown still flushes unsaved
+changes.
+
+### Example
+
+```dotenv
+STORE_SNAPSHOT_PATH=./data/store.json
+STORE_SNAPSHOT_INTERVAL_MS=30000
+```
 
 ## Histogram bucket boundaries
 
