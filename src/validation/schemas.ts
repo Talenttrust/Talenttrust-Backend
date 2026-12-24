@@ -1,4 +1,18 @@
 import { z } from 'zod';
+import { StrKey } from '@stellar/stellar-sdk';
+
+export const STELLAR_PUBLIC_KEY_RE = /^G[A-Z2-7]{55}$/;
+export const STELLAR_TOKEN_RE = /^(?:XLM|C[A-Z2-7]{55})$/;
+
+export const StellarPublicKey = z
+  .string()
+  .regex(STELLAR_PUBLIC_KEY_RE, 'must be a valid Stellar G... public key')
+  .refine((v) => StrKey.isValidEd25519PublicKey(v), 'must be a valid Stellar G... public key');
+
+export const StellarToken = z
+  .string()
+  .regex(STELLAR_TOKEN_RE, 'must be XLM or a valid Stellar C... contract id')
+  .refine((v) => v === 'XLM' || StrKey.isValidContract(v), 'must be XLM or a valid Stellar C... contract id');
 
 /*
  * These validators are the single source of truth for the request schemas in
@@ -72,9 +86,9 @@ export const CREATE_CONTRACT_RULES = {
 export const CreateContractBody = z
   .object({
     title: z.string().max(120).trim().optional(),
-    client: z.string().min(1),
-    freelancer: z.string().min(1),
-    token: z.string().max(64).optional().meta({ description: 'Token code; defaults to XLM' }),
+    client: StellarPublicKey,
+    freelancer: StellarPublicKey,
+    token: StellarToken.optional().meta({ description: 'Token contract id (C...) or XLM; defaults to XLM' }),
     milestones: Milestones.optional(),
     // Validated (range-checked against the store clock) by EscrowStore.create.
     fundingDeadline: z.string().optional().meta({
@@ -135,7 +149,7 @@ export const TEMPLATE_RULES = {
 
 export const CreateTemplateBody = z
   .object({
-    owner: z.string().min(1),
+    owner: StellarPublicKey,
     name: z.string().min(1).max(80).trim(),
     description: z.string().max(500).optional(),
     mode: TemplateModeEnum,
@@ -153,7 +167,7 @@ export const CreateTemplateBody = z
 
 export const UpdateTemplateBody = z
   .object({
-    owner: z.string().min(1),
+    owner: StellarPublicKey,
     name: z.string().min(1).max(80).trim().optional(),
     description: z.string().max(500).optional(),
     mode: TemplateModeEnum.optional(),
@@ -167,9 +181,16 @@ export const UpdateTemplateBody = z
     { message: TEMPLATE_RULES.updateNoMix, path: ['milestones'] },
   );
 
-export const TemplateOwnerQuery = z.object({ owner: z.string().min(1) }).strict();
+export const TemplateOwnerQuery = z.object({ owner: StellarPublicKey }).strict();
+export const TemplateOwnerQuery = z
+  .object({
+    owner: z.string().min(1),
+    limit: z.string().optional().meta({ description: 'Page size (1–100, default 20)' }),
+    cursor: z.string().optional().meta({ description: 'Opaque cursor from a previous page.nextCursor' }),
+  })
+  .strict();
 
-export const DeleteTemplateBody = z.object({ owner: z.string().min(1) }).strict();
+export const DeleteTemplateBody = z.object({ owner: StellarPublicKey }).strict();
 
 
 export const DepositBody = z
@@ -204,6 +225,39 @@ export const RateBody = z
 
 export const CancelBody = z.object({}).strict();
 
+export const EditContractBody = z
+  .object({
+    client: z.string().min(1).optional(),
+    title: z.string().max(120).optional(),
+    milestones: Milestones.optional(),
+  })
+  .strict();
+
+export const ExtendDeadlineBody = z
+  .object({
+    client: z.string().min(1).optional(),
+    // Validated (range-checked against the store clock) by EscrowStore.extendDeadline.
+    fundingDeadline: z.string().meta({
+      format: 'date-time',
+      description: 'Later than the current deadline, at most 90 days from now',
+    }),
+  })
+  .strict();
+
+export const CreateReviewBody = z
+  .object({
+    reviewer: z.string().min(1).optional().meta({ description: 'Client or freelancer address of the contract' }),
+    rating: z.number().int().min(1).max(5),
+    comment: z.string().max(1000).optional().meta({ description: 'Trimmed; control characters rejected' }),
+  })
+  .strict();
+
+export const LinkEscrowBody = z
+  .object({
+    escrowId: z.string().trim().min(1).meta({ description: 'On-chain escrow identifier' }),
+  })
+  .strict();
+
 export const ListQuery = z
   .object({
     // Comma-separated statuses; each value is checked by the route (invalid_query).
@@ -223,7 +277,7 @@ export const ListQuery = z
   .strict();
 
 export const ReputationAddressParam = z.object({
-  address: z.string().min(1),
+  address: StellarPublicKey,
 });
 
 export const ReputationListQuery = z
@@ -246,6 +300,10 @@ export type DisputeBodyType = z.infer<typeof DisputeBody>;
 export type ResolveBodyType = z.infer<typeof ResolveBody>;
 export type RateBodyType = z.infer<typeof RateBody>;
 export type CancelBodyType = z.infer<typeof CancelBody>;
+export type EditContractBodyType = z.infer<typeof EditContractBody>;
+export type ExtendDeadlineBodyType = z.infer<typeof ExtendDeadlineBody>;
+export type CreateReviewBodyType = z.infer<typeof CreateReviewBody>;
+export type LinkEscrowBodyType = z.infer<typeof LinkEscrowBody>;
 export type ListQueryType = z.infer<typeof ListQuery>;
 export type ReputationAddressParamType = z.infer<typeof ReputationAddressParam>;
 export type ReputationListQueryType = z.infer<typeof ReputationListQuery>;

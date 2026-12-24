@@ -118,6 +118,8 @@ export function startServer({
     app.set('draining', true);
     const closeSseStreams = app.locals.closeSseStreams;
     if (typeof closeSseStreams === 'function') closeSseStreams();
+    const stopWebhookRetryRunner = app.locals.stopWebhookRetryRunner;
+    if (typeof stopWebhookRetryRunner === 'function') stopWebhookRetryRunner();
 
     const result = await new Promise<{ forced: boolean }>((resolve) => {
       server.close(() => {

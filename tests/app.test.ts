@@ -18,7 +18,7 @@ function seededStore(n: number): EscrowStore {
 }
 
 describe('TalentTrust API', () => {
-  const app = createApp(new EscrowStore());
+  const app = createApp({ store: new EscrowStore() });
 
   it('serves health and root', async () => {
     const h = await request(app).get('/health');
@@ -38,17 +38,17 @@ describe('TalentTrust API', () => {
   it('serves a merged contract timeline with stable signed pagination and safe payloads', async () => {
     const store = new EscrowStore();
     const eventStore = new InMemoryEventStore();
-    const app = createApp(store, eventStore);
+    const app = createApp({ store, eventStore });
     const linked = store.create({
       title: 'Linked engagement',
-      client: 'G_TIMELINE_CLIENT',
-      freelancer: 'G_TIMELINE_FREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGI6WJ',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGKW6Z',
       milestones: [{ title: 'Work', amount: 100 }],
     });
     const unlinked = store.create({
       title: 'Unlinked engagement',
-      client: 'G_UNLINKED_CLIENT',
-      freelancer: 'G_UNLINKED_FREELANCER',
+      client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGMOHJ',
+      freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGOGPZ',
       milestones: [{ title: 'Work', amount: 100 }],
     });
 
@@ -152,7 +152,7 @@ describe('TalentTrust API', () => {
   it('runs the escrow lifecycle', async () => {
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 100 }, { amount: 50 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 100 }, { amount: 50 }] });
     expect(created.status).toBe(201);
     const id = created.body.id;
     expect((await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 150 })).body.status).toBe(
@@ -168,38 +168,38 @@ describe('TalentTrust API', () => {
   it('supports two-sided reviews on a completed contract', async () => {
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GREVCLIENT', freelancer: 'GREVFREELANCER', milestones: [{ amount: 100 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVNBI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGXFJY', milestones: [{ amount: 100 }] });
     const id = created.body.id;
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 }).expect(200);
     await request(app).post(`/api/v1/contracts/${id}/milestones/0/release`).expect(200);
 
     const c2f = await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT', rating: 5, comment: '  Clear scope, fast payment  ' })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVNBI', rating: 5, comment: '  Clear scope, fast payment  ' })
       .expect(201);
     expect(c2f.body.role).toBe('client_to_freelancer');
     expect(c2f.body.comment).toBe('Clear scope, fast payment');
 
     const f2c = await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVFREELANCER', rating: 4 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGXFJY', rating: 4 })
       .expect(201);
     expect(f2c.body.role).toBe('freelancer_to_client');
 
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT', rating: 3 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVNBI', rating: 3 })
       .expect(409);
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
       .send({ reviewer: 'GSTRANGER', rating: 3 })
       .expect(403);
 
-    const clientRep = await request(app).get('/api/v1/reputation/GREVCLIENT').expect(200);
+    const clientRep = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVNBI').expect(200);
     expect(clientRep.body.asClient.completedContracts).toBe(1);
     expect(clientRep.body.asClient.averageRating).toBe(4);
 
-    const feed = await request(app).get('/api/v1/reputation/GREVCLIENT/reviews').expect(200);
+    const feed = await request(app).get('/api/v1/reputation/GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGVNBI/reviews').expect(200);
     expect(feed.body.reviews.length).toBe(1);
     expect(feed.body.reviews[0].role).toBe('freelancer_to_client');
   });
@@ -207,41 +207,41 @@ describe('TalentTrust API', () => {
   it('rejects reviews on non-completed contracts and validates comments', async () => {
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GREVCLIENT2', freelancer: 'GREVFREELANCER2', milestones: [{ amount: 100 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGY4SI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG2U2Y', milestones: [{ amount: 100 }] });
     const id = created.body.id;
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT2', rating: 5 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGY4SI', rating: 5 })
       .expect(409);
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 }).expect(200);
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT2', rating: 5 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGY4SI', rating: 5 })
       .expect(409);
     await request(app).post(`/api/v1/contracts/${id}/milestones/0/release`).expect(200);
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT2', rating: 5, comment: 'x'.repeat(1001) })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGY4SI', rating: 5, comment: 'x'.repeat(1001) })
       .expect(400);
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT2', rating: 5, comment: 'bad\u0007char' })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGY4SI', rating: 5, comment: 'bad\u0007char' })
       .expect(400);
   });
 
   it('marks reviews of resolved contracts as disputed', async () => {
     const { body } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GREVCLIENT3', freelancer: 'GREVFREELANCER3', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG4MDI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG6ELY', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body.id}/deposit`).send({ amount: 200 }).expect(200);
     await request(app)
       .post(`/api/v1/contracts/${body.id}/dispute`)
-      .send({ raisedBy: 'GREVFREELANCER3', reason: 'late' })
+      .send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG6ELY', reason: 'late' })
       .expect(200);
     await request(app).post(`/api/v1/contracts/${body.id}/resolve`).send({ freelancerBps: 5000 }).expect(200);
     const review = await request(app)
       .post(`/api/v1/contracts/${body.id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT3', rating: 2 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG4MDI', rating: 2 })
       .expect(201);
     expect(review.body.context).toBe('disputed');
   });
@@ -249,7 +249,7 @@ describe('TalentTrust API', () => {
   it('keeps the reputation endpoint backward compatible with reviews', async () => {
     const created = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GREVCLIENT4', freelancer: 'GREVFREELANCER4', milestones: [{ amount: 100 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHBT43', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHD3UL', milestones: [{ amount: 100 }] });
     const id = created.body.id;
     await request(app).post(`/api/v1/contracts/${id}/deposit`).send({ amount: 100 }).expect(200);
     await request(app).post(`/api/v1/contracts/${id}/milestones/0/release`).expect(200);
@@ -257,12 +257,12 @@ describe('TalentTrust API', () => {
     expect(rep.body.averageRating).toBe(5);
     await request(app)
       .post(`/api/v1/contracts/${id}/reviews`)
-      .send({ reviewer: 'GREVCLIENT4', rating: 5 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHBT43', rating: 5 })
       .expect(409);
   });
 
   it('rejects invalid input and unknown routes', async () => {
-    await request(app).post('/api/v1/contracts').send({ client: 'GA', freelancer: 'GA', milestones: [1] }).expect(400);
+    await request(app).post('/api/v1/contracts').send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', milestones: [1] }).expect(400);
     await request(app).get('/api/v1/contracts/999').expect(404);
     await request(app).get('/nope').expect(404);
   });
@@ -270,10 +270,10 @@ describe('TalentTrust API', () => {
   it('handles disputes', async () => {
     const { body } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GC', freelancer: 'GD', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body.id}/deposit`).send({ amount: 200 });
     await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GX' }).expect(403);
-    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GD', reason: 'late' }).expect(200);
+    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', reason: 'late' }).expect(200);
     const r = await request(app).post(`/api/v1/contracts/${body.id}/resolve`).send({ freelancerBps: 5000 }).expect(200);
     expect(r.body.releasedAmount).toBe(100);
     expect(r.body.status).toBe('Resolved');
@@ -282,9 +282,9 @@ describe('TalentTrust API', () => {
   it('rejects coerced and malformed values in resolve', async () => {
     const { body } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GC', freelancer: 'GD', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body.id}/deposit`).send({ amount: 200 });
-    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GD', reason: 'late' }).expect(200);
+    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', reason: 'late' }).expect(200);
 
     await request(app).post(`/api/v1/contracts/${body.id}/resolve`).send({ freelancerBps: null }).expect(400);
     await request(app).post(`/api/v1/contracts/${body.id}/resolve`).send({ freelancerBps: true }).expect(400);
@@ -298,7 +298,7 @@ describe('TalentTrust API', () => {
   it('rejects coerced and malformed values in rate', async () => {
     const { body } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GC', freelancer: 'GD', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body.id}/deposit`).send({ amount: 200 });
     await request(app).post(`/api/v1/contracts/${body.id}/milestones/0/release`).expect(200);
 
@@ -322,7 +322,7 @@ describe('TalentTrust API', () => {
   it('rejects unknown body keys', async () => {
     await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 1 }], foo: 1 })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 1 }], foo: 1 })
       .expect(400);
     await request(app)
       .post('/api/v1/contracts/1/deposit')
@@ -330,7 +330,7 @@ describe('TalentTrust API', () => {
       .expect(400);
     await request(app)
       .post('/api/v1/contracts/1/dispute')
-      .send({ raisedBy: 'GA', reason: 'test', unknown: true })
+      .send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', reason: 'test', unknown: true })
       .expect(400);
   });
 
@@ -339,36 +339,36 @@ describe('TalentTrust API', () => {
     const title121 = 'a'.repeat(121);
     await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 1 }], title: title120 })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 1 }], title: title120 })
       .expect(201);
     await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: [{ amount: 1 }], title: title121 })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: 1 }], title: title121 })
       .expect(400);
 
     const milestones20 = Array(20).fill({ amount: 1 });
     const milestones21 = Array(21).fill({ amount: 1 });
     await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: milestones20 })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: milestones20 })
       .expect(201);
     await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GA', freelancer: 'GB', milestones: milestones21 })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: milestones21 })
       .expect(400);
 
     const { body } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GC', freelancer: 'GD', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHFDN3', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body.id}/deposit`).send({ amount: 200 });
-    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GD', reason: 'late' }).expect(200);
+    await request(app).post(`/api/v1/contracts/${body.id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHHLFL', reason: 'late' }).expect(200);
     await request(app).post(`/api/v1/contracts/${body.id}/resolve`).send({ freelancerBps: 0 }).expect(200);
 
     const { body: body2 } = await request(app)
       .post('/api/v1/contracts')
-      .send({ client: 'GE', freelancer: 'GF', milestones: [{ amount: 200 }] });
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHIS63', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', milestones: [{ amount: 200 }] });
     await request(app).post(`/api/v1/contracts/${body2.id}/deposit`).send({ amount: 200 });
-    await request(app).post(`/api/v1/contracts/${body2.id}/dispute`).send({ raisedBy: 'GF', reason: 'late' }).expect(200);
+    await request(app).post(`/api/v1/contracts/${body2.id}/dispute`).send({ raisedBy: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK2WL', reason: 'late' }).expect(200);
     await request(app).post(`/api/v1/contracts/${body2.id}/resolve`).send({ freelancerBps: 10000 }).expect(200);
   });
 
@@ -385,7 +385,7 @@ describe('TalentTrust API', () => {
   it('reports multiple validation errors in details array', async () => {
     const res = await request(app)
       .post('/api/v1/contracts')
-      .send({ freelancer: 'GB', milestones: [{ amount: -1 }] })
+      .send({ freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY', milestones: [{ amount: -1 }] })
       .expect(400);
     expect(res.body.error).toBe('validation_failed');
     expect(res.body.details).toBeInstanceOf(Array);
@@ -402,11 +402,11 @@ describe('sparse fieldsets (?fields=)', () => {
   const store = new EscrowStore();
   const created = store.create({
     title: 'Test contract',
-    client: 'GA',
-    freelancer: 'GB',
+    client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI',
+    freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY',
     milestones: [{ title: 'Phase 1', amount: 100 }, { title: 'Phase 2', amount: 200 }],
   });
-  const app = createApp(store);
+  const app = createApp({ store });
 
   it('GET /contracts returns only requested fields (id always included)', async () => {
     const res = await request(app).get('/api/v1/contracts?fields=title,status').expect(200);
@@ -459,8 +459,8 @@ describe('sparse fieldsets (?fields=)', () => {
     const full = await request(app).get(`/api/v1/contracts/${created.id}`).expect(200);
     expect(full.body.milestones).toBeDefined();
     expect(full.body.milestones.length).toBe(2);
-    expect(full.body.client).toBe('GA');
-    expect(full.body.freelancer).toBe('GB');
+    expect(full.body.client).toBe('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGR5QI');
+    expect(full.body.freelancer).toBe('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGTVYY');
   });
 
   it('omitting ?fields= returns all fields', async () => {
@@ -477,7 +477,7 @@ describe('sparse fieldsets (?fields=)', () => {
 // ---------------------------------------------------------------------------
 describe('response compression', () => {
   // 200 contracts ensures the response is well above the 1 KB threshold.
-  const app = createApp(seededStore(200));
+  const app = createApp({ store: seededStore(200) });
 
   it('compresses GET /contracts with Accept-Encoding: gzip', async () => {
     // supertest auto-decompresses the body, so we verify the headers and
@@ -517,17 +517,17 @@ describe('response compression', () => {
 });
 
 describe('unfunded contract edits and withdrawal', () => {
-  let app = createApp(new EscrowStore());
+  let app = createApp({ store: new EscrowStore() });
   beforeEach(() => {
-    app = createApp(new EscrowStore());
+    app = createApp({ store: new EscrowStore() });
   });
 
   const createContract = () =>
     request(app)
       .post('/api/v1/contracts')
       .send({
-        client: 'GCLIENT',
-        freelancer: 'GFREELANCER',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
+        freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHOKHL',
         title: 'Original terms',
         milestones: [{ title: 'Design', amount: 100 }, { title: 'Build', amount: 200 }],
       });
@@ -537,7 +537,7 @@ describe('unfunded contract edits and withdrawal', () => {
     const updated = await request(app)
       .patch(`/api/v1/contracts/${created.body.id}`)
       .send({
-        client: 'GCLIENT',
+        client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3',
         title: 'Revised terms',
         milestones: [{ title: 'Specification', amount: 150 }],
       })
@@ -576,18 +576,18 @@ describe('unfunded contract edits and withdrawal', () => {
     await request(app).post(`${contractPath}/deposit`).send({ amount: 10 }).expect(200);
     await request(app)
       .patch(contractPath)
-      .send({ client: 'GCLIENT', title: 'Too late' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', title: 'Too late' })
       .expect(409)
       .expect((r) => expect(r.body).toMatchObject({ error: 'contract_locked', message: 'Contract terms can only be edited before funding' }));
 
     const unfunded = await createContract().expect(201);
     const unfundedPath = `/api/v1/contracts/${unfunded.body.id}`;
-    await request(app).patch(unfundedPath).send({ client: 'OTHER', title: 'No' }).expect(403);
+    await request(app).patch(unfundedPath).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHRRY2', title: 'No' }).expect(403);
     await request(app)
       .patch(unfundedPath)
-      .send({ client: 'GCLIENT', milestones: [{ amount: 0 }] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', milestones: [{ amount: 0 }] })
       .expect(400);
-    await request(app).patch(unfundedPath).send({ client: 'GCLIENT' }).expect(400)
+    await request(app).patch(unfundedPath).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3' }).expect(400)
       .expect((r) => expect(r.body).toMatchObject({
       error: 'empty_patch',
       message: 'At least one of title or milestones must be provided',
@@ -597,7 +597,7 @@ describe('unfunded contract edits and withdrawal', () => {
   it('withdraws unfunded contracts from reads, lists, and stats', async () => {
     const created = await createContract().expect(201);
     const contractPath = `/api/v1/contracts/${created.body.id}`;
-    await request(app).delete(contractPath).send({ client: 'GCLIENT' }).expect(204);
+    await request(app).delete(contractPath).send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3' }).expect(204);
     await request(app).get(contractPath).expect(404);
     const list = await request(app).get('/api/v1/contracts').expect(200);
     expect(list.body.data.some((contract: { id: number }) => contract.id === created.body.id)).toBe(false);
@@ -611,7 +611,7 @@ describe('unfunded contract edits and withdrawal', () => {
     await request(app).post(`${contractPath}/deposit`).send({ amount: 10 }).expect(200);
     await request(app)
       .delete(contractPath)
-      .send({ client: 'GCLIENT' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3' })
       .expect(409)
       .expect((r) => expect(r.body).toMatchObject({ error: 'contract_locked', message: 'Contract can only be withdrawn before funding' }));
   });
@@ -619,16 +619,16 @@ describe('unfunded contract edits and withdrawal', () => {
   it('uses the injected clock for edits and reviews', async () => {
     const fixed = '2025-03-04T05:06:07.000Z';
     const store = new EscrowStore(() => new Date(fixed));
-    const clockedApp = createApp(store);
+    const clockedApp = createApp({ store });
     const created = await request(clockedApp)
       .post('/api/v1/contracts')
-      .send({ client: 'GCLOCKCLIENT', freelancer: 'GCLOCKFREELANCER', title: 'Before', milestones: [{ amount: 100 }] })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHTZQK', freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHVBJ2', title: 'Before', milestones: [{ amount: 100 }] })
       .expect(201);
     const contractPath = `/api/v1/contracts/${created.body.id}`;
 
     const edited = await request(clockedApp)
       .patch(contractPath)
-      .send({ client: 'GCLOCKCLIENT', title: 'After' })
+      .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHTZQK', title: 'After' })
       .expect(200);
     expect(edited.body.updatedAt).toBe(fixed);
     const revisions = await request(clockedApp).get(`${contractPath}/revisions`).expect(200);
@@ -639,7 +639,7 @@ describe('unfunded contract edits and withdrawal', () => {
     await request(clockedApp).post(`${contractPath}/milestones/0/release`).expect(200);
     const review = await request(clockedApp)
       .post(`${contractPath}/reviews`)
-      .send({ reviewer: 'GCLOCKCLIENT', rating: 5 })
+      .send({ reviewer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHTZQK', rating: 5 })
       .expect(201);
     expect(review.body.createdAt).toBe(fixed);
   });
@@ -650,13 +650,131 @@ describe('unfunded contract edits and withdrawal', () => {
     for (let edit = 1; edit <= 51; edit += 1) {
       await request(app)
         .patch(contractPath)
-        .send({ client: 'GCLIENT', title: `Revision ${edit}` })
+        .send({ client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHMCP3', title: `Revision ${edit}` })
         .expect(200);
     }
     const revisions = await request(app).get(`${contractPath}/revisions`).expect(200);
     expect(revisions.body).toHaveLength(50);
     expect(revisions.body[0].revision).toBe(3);
     expect(revisions.body[49].revision).toBe(52);
+  });
+
+  it('exposes changedFields for edit entries in the contract timeline', async () => {
+    const created = await createContract().expect(201);
+    const contractPath = `/api/v1/contracts/${created.body.id}`;
+    await request(app)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Timeline terms' })
+      .expect(200);
+
+    const timeline = await request(app).get(`${contractPath}/timeline`).expect(200);
+    const editEntry = timeline.body.data.find((item: any) => item.source === 'api' && item.type === 'edit');
+    expect(editEntry).toBeDefined();
+    expect(editEntry.details.changedFields).toEqual(['title']);
+    expect(editEntry.details.revision).toBe(2);
+  });
+
+  it('filters non-string array values and private dispute reasons from timeline details', async () => {
+    const store = new EscrowStore();
+    const timelineApp = createApp(store);
+    const created = store.create({
+      title: 'Filtered details',
+      client: 'GFILTERCLIENT',
+      freelancer: 'GFILTERFREELANCER',
+      milestones: [{ title: 'Work', amount: 100 }],
+    });
+    const before = { status: 'Created', fundedAmount: 0, releasedAmount: 0, fundedAmountUnits: '0', releasedAmountUnits: '0' };
+    store.audit.append({
+      contractId: created.id,
+      action: 'edit',
+      before,
+      after: before,
+      details: {
+        changedFields: ['title', 42, null, { nested: 'value' }, 'milestones'],
+        revision: 2,
+        mixed: ['ok', 7, false],
+      },
+      at: '2024-02-01T00:00:00.000Z',
+    });
+    store.audit.append({
+      contractId: created.id,
+      action: 'dispute',
+      before,
+      after: { ...before, status: 'Disputed' },
+      details: { raisedBy: created.client, reason: 'private dispute reason' },
+      at: '2024-02-02T00:00:00.000Z',
+    });
+
+    const timeline = await request(timelineApp).get(`/api/v1/contracts/${created.id}/timeline`).expect(200);
+    const editEntry = timeline.body.data.find((item: any) => item.type === 'edit');
+    expect(editEntry.details.changedFields).toEqual(['title', 'milestones']);
+    expect(editEntry.details.revision).toBe(2);
+    expect(editEntry.details.mixed).toBeUndefined();
+    expect(JSON.stringify(timeline.body.data)).not.toContain('private dispute reason');
+  });
+
+  it('skips version/revision bump, event emission, and audit entry on no-op PATCH', async () => {
+    const store = new EscrowStore();
+    const localApp = createApp(store);
+    const events: unknown[] = [];
+    store.events.on((event) => {
+      if (event.eventType === 'contract.updated') events.push(event);
+    });
+
+    const created = await request(localApp)
+      .post('/api/v1/contracts')
+      .send({
+        client: 'GCLIENT',
+        freelancer: 'GFREELANCER',
+        title: 'Original terms',
+        milestones: [{ title: 'Design', amount: 100 }, { title: 'Build', amount: 200 }],
+      })
+      .expect(201);
+
+    const contractPath = `/api/v1/contracts/${created.body.id}`;
+    const initialGet = await request(localApp).get(contractPath).expect(200);
+    const initialEtag = initialGet.headers.etag;
+    const initialAuditCount = store.audit.getContractHistory(created.body.id).data.length;
+
+    // No-op PATCH with identical title
+    const noopTitle = await request(localApp)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Original terms' })
+      .expect(200);
+    expect(noopTitle.headers.etag).toBe(initialEtag);
+    expect(noopTitle.body.version).toBe(created.body.version);
+    expect(noopTitle.body.revision).toBe(created.body.revision);
+
+    // No-op PATCH with identical milestones
+    const noopMilestones = await request(localApp)
+      .patch(contractPath)
+      .send({
+        client: 'GCLIENT',
+        milestones: [{ title: 'Design', amount: 100 }, { title: 'Build', amount: 200 }],
+      })
+      .expect(200);
+    expect(noopMilestones.headers.etag).toBe(initialEtag);
+    expect(noopMilestones.body.version).toBe(created.body.version);
+    expect(noopMilestones.body.revision).toBe(created.body.revision);
+
+    // No empty revision entry, no contract.updated event, no audit entry
+    const revisionsAfterNoop = await request(localApp).get(`${contractPath}/revisions`).expect(200);
+    expect(revisionsAfterNoop.body).toEqual([]);
+    expect(events).toHaveLength(0);
+    expect(store.audit.getContractHistory(created.body.id).data).toHaveLength(initialAuditCount);
+
+    // A real change still bumps version/revision, emits event, and records audit
+    const realEdit = await request(localApp)
+      .patch(contractPath)
+      .send({ client: 'GCLIENT', title: 'Updated terms' })
+      .expect(200);
+    expect(realEdit.headers.etag).not.toBe(initialEtag);
+    expect(realEdit.body.version).toBe(created.body.version + 1);
+    expect(realEdit.body.revision).toBe(created.body.revision + 1);
+    const revisionsAfterEdit = await request(localApp).get(`${contractPath}/revisions`).expect(200);
+    expect(revisionsAfterEdit.body).toHaveLength(1);
+    expect(events).toHaveLength(1);
+    expect(store.audit.getContractHistory(created.body.id).data).toHaveLength(initialAuditCount + 1);
   });
 });
 
@@ -703,13 +821,7 @@ describe('SEED_DEMO_DATA switch', () => {
 
   it('never seeds injected stores implicitly', async () => {
     delete process.env.SEED_DEMO_DATA;
-    const directStoreApp = createApp(new EscrowStore());
     const depsStoreApp = createApp({ store: new EscrowStore() });
-
-    const directList = await request(directStoreApp).get('/api/v1/contracts').expect(200);
-    expect(directList.body.data).toEqual([]);
-    const directStats = await request(directStoreApp).get('/api/v1/stats').expect(200);
-    expect(directStats.body.contracts).toBe(0);
 
     const depsList = await request(depsStoreApp).get('/api/v1/contracts').expect(200);
     expect(depsList.body.data).toEqual([]);

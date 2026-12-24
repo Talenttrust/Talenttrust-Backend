@@ -14,6 +14,7 @@
 
 import { config } from './config';
 import { getRpcServer } from './stellar/server';
+import type { SnapshotStatus } from './persistence';
 import type { EscrowStore } from './store';
 
 export type CheckStatus = 'pass' | 'fail' | 'warn';
@@ -43,6 +44,9 @@ export interface HealthRpcClient {
 const CRITICAL_CHECKS = ['rpc', 'network', 'contract', 'storage'] as const;
 type CriticalCheck = (typeof CRITICAL_CHECKS)[number];
 
+/** Consecutive failed snapshot writes that turn the `snapshot` check from warn to fail. */
+export const DEFAULT_SNAPSHOT_FAILURE_THRESHOLD = 3;
+
 class TimeoutError extends Error {
   constructor() {
     super('timeout');
@@ -61,6 +65,13 @@ export interface HealthServiceOptions {
   timeoutMs?: number;
   /** Result cache lifetime in ms (HEALTH_CACHE_MS, default 10000). */
   cacheMs?: number;
+  /**
+   * Snapshot persistence status source. When set, a `snapshot` check is added to
+   * readiness: warn after one failed write, fail after `snapshotFailureThreshold`.
+   */
+  snapshot?: () => SnapshotStatus;
+  /** Consecutive failed writes before the check fails (default 3). */
+  snapshotFailureThreshold?: number;
   now?: () => number;
 }
 
@@ -72,6 +83,8 @@ export class HealthService {
   private readonly contractId: string;
   private readonly timeoutMs: number;
   private readonly cacheMs: number;
+  private readonly snapshot: (() => SnapshotStatus) | undefined;
+  private readonly snapshotFailureThreshold: number;
   private readonly now: () => number;
 
   private cached: { report: ReadinessReport; expiresAt: number } | undefined;
@@ -87,6 +100,8 @@ export class HealthService {
     this.contractId = opts.contractId ?? config.contractId;
     this.timeoutMs = opts.timeoutMs ?? config.healthCheckTimeoutMs;
     this.cacheMs = opts.cacheMs ?? config.healthCacheMs;
+    this.snapshot = opts.snapshot;
+    this.snapshotFailureThreshold = opts.snapshotFailureThreshold ?? DEFAULT_SNAPSHOT_FAILURE_THRESHOLD;
     this.now = opts.now ?? Date.now;
   }
 
@@ -118,12 +133,18 @@ export class HealthService {
     return this.inflight;
   }
 
+  /** Readiness checks in run order; `snapshot` exists only with snapshot persistence. */
+  private checkNames(): Array<CriticalCheck | 'snapshot'> {
+    return this.snapshot ? [...CRITICAL_CHECKS, 'snapshot'] : [...CRITICAL_CHECKS];
+  }
+
   private async runChecks(): Promise<ReadinessReport> {
+    const names = this.checkNames();
     const results = await Promise.all(
-      CRITICAL_CHECKS.map(async (name) => [name, await this.timed(name)] as const),
+      names.map(async (name) => [name, await this.timed(name)] as const),
     );
     const checks = Object.fromEntries(results);
-    const unready = CRITICAL_CHECKS.some((name) => checks[name]?.status === 'fail');
+    const unready = names.some((name) => checks[name]?.status === 'fail');
     const warned = Object.values(checks).some((result) => result.status === 'warn');
     return {
       status: unready ? 'unready' : warned ? 'degraded' : 'ready',
@@ -132,7 +153,7 @@ export class HealthService {
     };
   }
 
-  private async timed(name: CriticalCheck): Promise<CheckResult> {
+  private async timed(name: CriticalCheck | 'snapshot'): Promise<CheckResult> {
     const started = this.now();
     try {
       const outcome = await this.withTimeout(this.runCheck(name));
@@ -167,7 +188,7 @@ export class HealthService {
     return Math.max(0, this.now() - started);
   }
 
-  private runCheck(name: CriticalCheck): Promise<{ status: CheckStatus; detail?: string }> {
+  private runCheck(name: CriticalCheck | 'snapshot'): Promise<{ status: CheckStatus; detail?: string }> {
     switch (name) {
       case 'rpc':
         return this.checkRpc();
@@ -177,6 +198,8 @@ export class HealthService {
         return this.checkContract();
       case 'storage':
         return this.checkStorage();
+      case 'snapshot':
+        return this.checkSnapshot();
     }
   }
 
@@ -214,6 +237,18 @@ export class HealthService {
     } catch {
       return { status: 'fail', detail: 'store read failed' };
     }
+  }
+
+  /**
+   * Warn after one failed snapshot write, fail after `snapshotFailureThreshold`.
+   * Details are fixed strings: the file path and the raw error stay in the logs.
+   */
+  private async checkSnapshot(): Promise<{ status: CheckStatus; detail?: string }> {
+    const status = this.snapshot?.();
+    if (!status || status.consecutiveFailures === 0) return { status: 'pass' };
+    const detail = `${status.consecutiveFailures} consecutive snapshot write failure(s)`;
+    if (status.consecutiveFailures >= this.snapshotFailureThreshold) return { status: 'fail', detail };
+    return { status: 'warn', detail };
   }
 }
 
