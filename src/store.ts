@@ -436,8 +436,9 @@ export class EscrowStore {
     checkedAt: string;
     latestLedger: number;
   }> {
+    const wasDrifting = this.contracts.get(id)?.chain?.status === 'drift';
     const parity = await this.checkParity(id, chainReader);
-    if (parity.status === 'drift') {
+    if (parity.status === 'drift' && !wasDrifting) {
       const c = this.contracts.get(id);
       if (c) {
         this.events.emit('contract.drift_detected', {

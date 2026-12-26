@@ -115,6 +115,7 @@ export async function reconcileParity(store: StoreContext,
       return;
     }
     const budgetLeft = remaining();
+    const wasDrifting = c.chain?.status === 'drift';
     let timer: NodeJS.Timeout | undefined;
     try {
       const parity = await Promise.race([
@@ -127,14 +128,16 @@ export async function reconcileParity(store: StoreContext,
       if (parity.status === 'drift') {
         drifted++;
         driftedContractIds.push(c.id);
-        store.events.emit('contract.drift_detected', {
-          contractId: c.id,
-          escrowId: c.chain?.escrowId,
-          drift: parity.drift,
-          checkedAt: parity.checkedAt,
-          latestLedger: parity.latestLedger,
-          contract: publicContract(toPublic(c)),
-        });
+        if (!wasDrifting) {
+          store.events.emit('contract.drift_detected', {
+            contractId: c.id,
+            escrowId: c.chain?.escrowId,
+            drift: parity.drift,
+            checkedAt: parity.checkedAt,
+            latestLedger: parity.latestLedger,
+            contract: publicContract(toPublic(c)),
+          });
+        }
       } else {
         inSync++;
       }
