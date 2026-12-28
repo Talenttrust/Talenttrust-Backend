@@ -1,6 +1,13 @@
 import { createApp } from './app';
 import { config } from './config';
-import { startServer, parsePort, resolveTimeouts, resolveShutdownGraceMs } from './server';
+import {
+  startServer,
+  parsePort,
+  resolveTimeouts,
+  resolveShutdownGraceMs,
+  type StartServerOptions,
+  type StartServerResult,
+} from './server';
 import { EscrowStore } from './store';
 import { WebhookManager } from './webhooks';
 import {
@@ -12,31 +19,53 @@ import {
 import { InMemoryEventStore } from './indexer/store';
 import { EventIndexer, withBackoff } from './indexer/indexer';
 
-const port = parsePort(process.env.PORT);
-const timeouts = resolveTimeouts(process.env);
-const shutdownGraceMs = resolveShutdownGraceMs(process.env);
+export interface MainDeps {
+  env?: NodeJS.ProcessEnv;
+  createAppFn?: typeof createApp;
+  startServerFn?: typeof startServer;
+  loadSnapshotFileFn?: typeof loadSnapshotFile;
+  startSnapshotPersistenceFn?: typeof startSnapshotPersistence;
+  indexerIntervalMs?: number;
+}
 
-if (require.main === module) {
+export interface BuiltServerContext {
+  serverOptions: StartServerOptions;
+  store: EscrowStore;
+  webhooks: WebhookManager;
+  eventStore: InMemoryEventStore;
+  indexer: EventIndexer;
+  snapshotController?: SnapshotController;
+}
+
+export function buildServerOptions(deps: MainDeps = {}): BuiltServerContext {
+  const env = deps.env ?? process.env;
+  const createAppFn = deps.createAppFn ?? createApp;
+  const loadSnapshotFileFn = deps.loadSnapshotFileFn ?? loadSnapshotFile;
+  const startSnapshotPersistenceFn = deps.startSnapshotPersistenceFn ?? startSnapshotPersistence;
+
+  const port = parsePort(env.PORT);
+  const timeouts = resolveTimeouts(env);
+  const shutdownGraceMs = resolveShutdownGraceMs(env);
+
   const store = new EscrowStore();
   const webhooks = new WebhookManager(store.events);
   // The poller and the API share one event store, so indexed events are served by /api/v1/chain/events.
   const eventStore = new InMemoryEventStore();
-  const snapshotPath = process.env.STORE_SNAPSHOT_PATH?.trim();
+  const snapshotPath = env.STORE_SNAPSHOT_PATH?.trim();
   let snapshotController: SnapshotController | undefined;
 
   if (snapshotPath) {
-    const intervalMs = parseSnapshotIntervalMs(process.env.STORE_SNAPSHOT_INTERVAL_MS);
-    const loaded = loadSnapshotFile(snapshotPath, store, eventStore);
-    const loaded = loadSnapshotFile(snapshotPath, store, webhooks);
+    const intervalMs = parseSnapshotIntervalMs(env.STORE_SNAPSHOT_INTERVAL_MS);
+    const loaded = loadSnapshotFileFn(snapshotPath, store, webhooks);
     if (!loaded) {
       store.seed();
     }
-      eventStore,
-    snapshotController = startSnapshotPersistence(
+    snapshotController = startSnapshotPersistenceFn(
       store,
       {
         filePath: snapshotPath,
         intervalMs,
+        eventStore,
       },
       webhooks,
     );
@@ -45,16 +74,39 @@ if (require.main === module) {
   }
 
   const indexer = new EventIndexer(eventStore);
-  startServer({ app: createApp({ eventStore, eventIndexer: indexer }), port, timeouts, shutdownGraceMs });
-  startServer({
-    app: createApp({ store, ...(snapshotController ? { snapshot: snapshotController } : {}) }, eventStore, indexer),
-    app: createApp({ store, eventStore, eventIndexer: indexer }),
-    app: createApp({ store, webhooks }, eventStore, indexer),
-    port,
-    onShutdown: snapshotController ? () => snapshotController.stop() : undefined,
+  const app = createAppFn({
+    store,
+    webhooks,
+    eventStore,
+    eventIndexer: indexer,
+    ...(snapshotController ? { snapshot: snapshotController } : {}),
   });
 
-  if (config.indexerIntervalMs > 0) {
+  const serverOptions: StartServerOptions = {
+    app,
+    port,
+    timeouts,
+    shutdownGraceMs,
+    onShutdown: snapshotController ? () => snapshotController.stop() : undefined,
+  };
+
+  return {
+    serverOptions,
+    store,
+    webhooks,
+    eventStore,
+    indexer,
+    snapshotController,
+  };
+}
+
+export function main(deps: MainDeps = {}): StartServerResult {
+  const { serverOptions, indexer } = buildServerOptions(deps);
+  const startServerFn = deps.startServerFn ?? startServer;
+  const result = startServerFn(serverOptions);
+
+  const indexerIntervalMs = deps.indexerIntervalMs ?? config.indexerIntervalMs;
+  if (indexerIntervalMs > 0) {
     const poll = async () => {
       try {
         await withBackoff(() => indexer.runOnce());
@@ -62,10 +114,16 @@ if (require.main === module) {
         console.error('Indexer error:', err instanceof Error ? err.message : err);
       }
     };
-    console.log(`Starting indexer poller with interval ${config.indexerIntervalMs}ms`);
+    console.log(`Starting indexer poller with interval ${indexerIntervalMs}ms`);
     void poll();
-    setInterval(() => void poll(), config.indexerIntervalMs).unref();
+    setInterval(() => void poll(), indexerIntervalMs).unref();
   }
+
+  return result;
+}
+
+if (require.main === module) {
+  main();
 }
 
 export { createApp };

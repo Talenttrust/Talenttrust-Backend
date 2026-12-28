@@ -1,7 +1,37 @@
 import express from 'express';
-import { startServer, parsePort, resolveTimeouts, resolveShutdownGraceMs } from '../src/server';
+import fs from 'fs';
+import path from 'path';
 import http from 'http';
 import net from 'net';
+import { startServer, parsePort, resolveTimeouts, resolveShutdownGraceMs } from '../src/server';
+
+const mockSeed = jest.fn();
+jest.mock('../src/app', () => ({
+  createApp: jest.fn(() => express()),
+}));
+jest.mock('../src/store', () => ({
+  EscrowStore: jest.fn().mockImplementation(() => ({
+    events: {},
+    seed: mockSeed,
+  })),
+}));
+jest.mock('../src/webhooks', () => ({
+  WebhookManager: jest.fn().mockImplementation(() => ({})),
+}));
+jest.mock('../src/persistence', () => ({
+  loadSnapshotFile: jest.fn(() => false),
+  parseSnapshotIntervalMs: jest.fn((raw?: string) => (raw ? Number(raw) : 30_000)),
+  startSnapshotPersistence: jest.fn(),
+}));
+jest.mock('../src/indexer/store', () => ({
+  InMemoryEventStore: jest.fn().mockImplementation(() => ({})),
+}));
+jest.mock('../src/indexer/indexer', () => ({
+  EventIndexer: jest.fn().mockImplementation(() => ({ runOnce: jest.fn() })),
+  withBackoff: jest.fn((fn: () => Promise<unknown>) => fn()),
+}));
+
+import { buildServerOptions, main } from '../src/index';
 
 describe('Server lifecycle', () => {
   it('parsePort defaults to 3001 and rejects invalid values', () => {
@@ -170,5 +200,118 @@ describe('Server lifecycle', () => {
     expect(health.body.status).toBe('draining');
 
     await close();
+  });
+});
+
+describe('Entrypoint startup (src/index.ts)', () => {
+  beforeEach(() => {
+    mockSeed.mockClear();
+  });
+
+  it('calls startServer once with the persisted store, timeouts, shutdownGraceMs, and snapshot onShutdown', () => {
+    const fakeApp = express();
+    const createAppFn = jest.fn().mockReturnValue(fakeApp);
+    const fakeResult = { server: {} as http.Server, port: 4000, close: jest.fn() };
+    const startServerFn = jest.fn().mockReturnValue(fakeResult);
+    const loadSnapshotFileFn = jest.fn().mockReturnValue(true);
+    const stopSnapshot = jest.fn();
+    const fakeSnapshotController = {
+      flush: jest.fn(),
+      stop: stopSnapshot,
+      status: jest.fn(),
+    };
+    const startSnapshotPersistenceFn = jest.fn().mockReturnValue(fakeSnapshotController);
+
+    const env: NodeJS.ProcessEnv = {
+      PORT: '4000',
+      KEEP_ALIVE_TIMEOUT_MS: '45000',
+      HEADERS_TIMEOUT_MS: '46000',
+      REQUEST_TIMEOUT_MS: '15000',
+      SHUTDOWN_GRACE_MS: '7500',
+      STORE_SNAPSHOT_PATH: '/tmp/test-snapshot.json',
+      STORE_SNAPSHOT_INTERVAL_MS: '5000',
+    };
+
+    const result = main({
+      env,
+      createAppFn,
+      startServerFn,
+      loadSnapshotFileFn,
+      startSnapshotPersistenceFn,
+      indexerIntervalMs: 0,
+    });
+
+    expect(result).toBe(fakeResult);
+    expect(startServerFn).toHaveBeenCalledTimes(1);
+    expect(createAppFn).toHaveBeenCalledTimes(1);
+    expect(loadSnapshotFileFn).toHaveBeenCalledTimes(1);
+    expect(startSnapshotPersistenceFn).toHaveBeenCalledTimes(1);
+
+    const loadedStore = loadSnapshotFileFn.mock.calls[0][1];
+    const createAppDeps = createAppFn.mock.calls[0][0];
+    expect(createAppDeps.store).toBe(loadedStore);
+    expect(createAppDeps.snapshot).toBe(fakeSnapshotController);
+    expect(createAppDeps.eventStore).toBeDefined();
+    expect(createAppDeps.eventIndexer).toBeDefined();
+    expect(createAppDeps.webhooks).toBeDefined();
+
+    const serverOpts = startServerFn.mock.calls[0][0];
+    expect(serverOpts.app).toBe(fakeApp);
+    expect(serverOpts.port).toBe(4000);
+    expect(serverOpts.timeouts).toEqual({
+      keepAliveTimeoutMs: 45_000,
+      headersTimeoutMs: 46_000,
+      requestTimeoutMs: 15_000,
+    });
+    expect(serverOpts.shutdownGraceMs).toBe(7_500);
+    expect(typeof serverOpts.onShutdown).toBe('function');
+
+    serverOpts.onShutdown?.();
+    expect(stopSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('seeds the store and omits onShutdown when STORE_SNAPSHOT_PATH is unset', () => {
+    const fakeApp = express();
+    const createAppFn = jest.fn().mockReturnValue(fakeApp);
+    const startServerFn = jest.fn().mockReturnValue({ server: {} as http.Server, port: 3001, close: jest.fn() });
+    const loadSnapshotFileFn = jest.fn();
+    const startSnapshotPersistenceFn = jest.fn();
+
+    const { serverOptions, snapshotController } = buildServerOptions({
+      env: {},
+      createAppFn,
+      loadSnapshotFileFn,
+      startSnapshotPersistenceFn,
+    });
+
+    expect(loadSnapshotFileFn).not.toHaveBeenCalled();
+    expect(startSnapshotPersistenceFn).not.toHaveBeenCalled();
+    expect(snapshotController).toBeUndefined();
+    expect(mockSeed).toHaveBeenCalledTimes(1);
+    expect(serverOptions.port).toBe(3001);
+    expect(serverOptions.timeouts).toEqual({
+      keepAliveTimeoutMs: 65_000,
+      headersTimeoutMs: 66_000,
+      requestTimeoutMs: 30_000,
+    });
+    expect(serverOptions.shutdownGraceMs).toBe(10_000);
+    expect(serverOptions.onShutdown).toBeUndefined();
+
+    main({
+      env: {},
+      createAppFn,
+      startServerFn,
+      loadSnapshotFileFn,
+      startSnapshotPersistenceFn,
+      indexerIntervalMs: 0,
+    });
+    expect(startServerFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not contain duplicate startServer calls in src/index.ts and guards direct execution', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'index.ts'), 'utf8');
+    const directCalls = source.match(/\bstartServer\s*\(/g) ?? [];
+    expect(directCalls.length).toBeLessThanOrEqual(1);
+    expect(source).toMatch(/if\s*\(\s*require\.main\s*===\s*module\s*\)/);
   });
 });
