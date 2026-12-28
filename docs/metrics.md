@@ -22,9 +22,9 @@ This document provides a comprehensive reference for the metrics API endpoints i
 
 **Purpose:** Exposes Prometheus-formatted application and runtime metrics for scraping by monitoring systems.
 
-**Route Handler:** Registered via `MetricsService` in [`src/observability/metrics-service.ts`](../src/observability/metrics-service.ts)
+**Route Handler:** Registered via `MetricsService` in [`src/metrics.ts`](../src/metrics.ts)
 
-**Authentication:** Protected by `metricsAuthMiddleware` from [`src/middleware/metricsAuth.ts`](../src/middleware/metricsAuth.ts)
+**Authentication:** Protected by `metricsAuthMiddleware` from [`src/app.ts`](../src/app.ts)
 
 ---
 
@@ -366,7 +366,7 @@ Content-Type: application/json
 
 ### Security Features
 
-The metrics authentication middleware ([`src/middleware/metricsAuth.ts`](../src/middleware/metricsAuth.ts)) implements the following security measures:
+The metrics authentication middleware ([`src/app.ts`](../src/app.ts)) implements the following security measures:
 
 #### Constant-Time Comparison
 
@@ -397,7 +397,7 @@ timingSafeEqual(configuredBuf, providedBuf);
 
 **Protection:** The configured token value is never logged or included in error responses
 
-**Verified By:** Test case "does not leak the configured token value in the response body" in [`src/middleware/metricsAuth.test.ts`](../src/middleware/metricsAuth.test.ts)
+**Verified By:** Test case "does not leak the configured token value in the response body" in [`tests/metrics.test.ts`](../tests/metrics.test.ts)
 
 **Example:**
 ```javascript
@@ -817,9 +817,9 @@ curl -v http://localhost:3001/metrics
 The metrics endpoint is covered by comprehensive automated tests:
 
 **Test Files:**
-- [`src/middleware/metricsAuth.test.ts`](../src/middleware/metricsAuth.test.ts) - Authentication middleware tests
-- [`src/observability/metrics-service.test.ts`](../src/observability/metrics-service.test.ts) - Metrics service tests
-- [`src/observability/metrics-catalog.test.ts`](../src/observability/metrics-catalog.test.ts) - Metrics catalog validation tests
+- [`tests/metrics.test.ts`](../tests/metrics.test.ts) - Authentication middleware tests
+- [`tests/metrics.test.ts`](../tests/metrics.test.ts) - Metrics service tests
+- [`tests/metrics.test.ts`](../tests/metrics.test.ts) - Metrics catalog validation tests
 
 **Test Coverage:**
 - Authentication success scenarios
@@ -974,11 +974,11 @@ kubectl exec -it prometheus-pod-name -- wget -O- http://talenttrust-backend:3001
 
 ### Source Code References
 
-- **Metrics Service:** [`src/observability/metrics-service.ts`](../src/observability/metrics-service.ts)
-- **Authentication Middleware:** [`src/middleware/metricsAuth.ts`](../src/middleware/metricsAuth.ts)
-- **Webhook Metrics:** [`src/webhookMetrics.ts`](../src/webhookMetrics.ts)
-- **DLQ Metrics:** [`src/utils/webhookMetrics.ts`](../src/utils/webhookMetrics.ts)
-- **Health Service:** [`src/observability/health-service.ts`](../src/observability/health-service.ts)
+- **Metrics Service:** [`src/metrics.ts`](../src/metrics.ts)
+- **Authentication Middleware:** [`src/app.ts`](../src/app.ts)
+- **Webhook Metrics:** [`src/metrics.ts`](../src/metrics.ts)
+- **DLQ Metrics:** [`src/metrics.ts`](../src/metrics.ts)
+- **Health Service:** [`src/health.ts`](../src/health.ts)
 
 ---
 

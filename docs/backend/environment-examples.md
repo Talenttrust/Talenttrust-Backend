@@ -351,7 +351,7 @@ NODE_ENV=production
 
 ## References
 
-- [Environment Configuration Module](../../src/config/environment.ts)
-- [Deployment Validator](../../src/deployment/validator.ts)
+- [Environment Configuration Module](../../src/config.ts)
+- [Deployment Validator](../../src/deploy.ts)
 - [Deployment Guide](./deployment-guide.md)
 - [Security Documentation](./security.md)

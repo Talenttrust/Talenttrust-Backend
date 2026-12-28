@@ -1,8 +1,8 @@
 # Audit idempotency store invariants
 
-`src/audit/idempotency.ts` is a synchronous, process-local store of completed
+`src/idempotency.ts` is a synchronous, process-local store of completed
 audit responses. The audit HTTP router currently uses the separate middleware
-in `src/middleware/idempotency.ts`; this change does not replace that middleware
+in `src/idempotency.ts`; this change does not replace that middleware
 or its authorization/validation chain.
 
 ## State transitions

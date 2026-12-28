@@ -69,7 +69,7 @@ Capture the raw body before JSON parsing so verification runs on the exact bytes
 
 ```ts
 import express from 'express';
-import { verifyWebhookSignature } from '../src/webhooks';
+import { verifyWebhookSignature } from '../src/webhooks.ts';
 
 const app = express();
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET!; // e.g. "whsec_..."

@@ -93,7 +93,7 @@ GET /api/v1/contracts?page=1&limit=50&status=draft
 | 400 | validation_error | Invalid pagination parameters |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:84`
+- Source: `src/routes/contracts.ts:84`
 - Uses `getContractsCursor` for cursor mode or `parsePaginationQuery` for legacy mode
 
 ---
@@ -136,7 +136,7 @@ GET /api/v1/contracts/550e8400-e29b-41d4-a716-446655440000
 | 404 | not_found | Contract not found |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:148`
+- Source: `src/routes/contracts.ts:148`
 - Throws `NotFoundError` when contract doesn't exist
 
 ---
@@ -173,7 +173,7 @@ GET /api/v1/contracts/550e8400-e29b-41d4-a716-446655440000/history
 | 500 | internal_error | Event ingestion service error |
 
 #### Handler Reference
-- Source: `src/routes/contracts.routes.ts:56`
+- Source: `src/routes/contracts.ts:56`
 - Direct call to `eventIngestionService.getContractHistory()`
 
 ---
@@ -197,8 +197,8 @@ GET /api/v1/contracts/bounds
 ```
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:232`
-- Returns `CONTRACT_BOUNDS` from `src/contracts/bounds.ts:17`
+- Source: `src/routes/contracts.ts:232`
+- Returns `CONTRACT_BOUNDS` from `src/validation/schemas.ts:17`
 
 ---
 
@@ -236,7 +236,7 @@ GET /api/v1/contracts/stats
 | 422 | contract_bounds_error | Policy validation error (bounds violation) |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:215`
+- Source: `src/routes/contracts.ts:215`
 - Catches `ContractBoundsError` and returns 422
 
 ---
@@ -328,7 +328,7 @@ Idempotency-Key: request-id-123
 | 400 | validation_error | Request schema validation failed |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:164`
+- Source: `src/routes/contracts.ts:164`
 - Catches `ContractBoundsError` and returns 422
 
 ---
@@ -400,7 +400,7 @@ Content-Type: application/json
 | 404 | not_found | Contract not found |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:182`
+- Source: `src/routes/contracts.ts:182`
 - Uses `updateContract` service method with OCC validation
 
 ---
@@ -437,7 +437,7 @@ Authorization: Bearer <token>
 | 404 | not_found | Contract not found |
 
 #### Handler Reference
-- Source: `src/controllers/contracts.controller.ts:201`
+- Source: `src/routes/contracts.ts:201`
 - Throws `NotFoundError` if contract doesn't exist
 
 ## Permission Matrix

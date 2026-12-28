@@ -22,11 +22,11 @@ encodes a user identity and role. The system then checks the role against an
 
 | Module | File | Purpose |
 |--------|------|---------|
-| Roles | `src/auth/roles.ts` | Defines roles, resources, actions, and the ACL matrix |
-| Authorize | `src/auth/authorize.ts` | Pure `isAllowed(role, resource, action)` function + `evaluateAuthorization` decision API |
-| Authenticate | `src/auth/authenticate.ts` | Token decode/create helpers + Express middleware |
+| Roles | `src/auth/scopes.ts` | Defines roles, resources, actions, and the ACL matrix |
+| Authorize | `src/auth/scopedApiKeyMiddleware.ts` | Pure `isAllowed(role, resource, action)` function + `evaluateAuthorization` decision API |
+| Authenticate | `src/auth/middleware.ts` | Token decode/create helpers + Express middleware |
 | Middleware | `src/auth/middleware.ts` | `requirePermission(resource, action)` factory |
-| Barrel | `src/auth/index.ts` | Public re-exports |
+| Barrel | `src/auth/middleware.ts` | Public re-exports |
 
 ## Roles
 
@@ -76,7 +76,7 @@ Base64( JSON.stringify({ userId: "u1", role: "freelancer" }) )
 ## Compatibility Contract
 
 `isAllowed(role, resource, action)` is a stable public entry point. Its
-contract, locked in by `src/auth/__tests__/authorize.test.ts`, is:
+contract, locked in by `tests/scoped-api-keys.test.ts`, is:
 
 1. **Total** — it always returns a `boolean` and never throws, even for
    `null`/`undefined`, non-string values, or inherited object keys such as
@@ -139,8 +139,8 @@ npx jest --coverage
 
 | Suite | File | Type | Cases |
 |-------|------|------|-------|
-| Roles structure | `src/auth/__tests__/roles.test.ts` | Unit | Matrix integrity checks |
-| Authorization logic | `src/auth/__tests__/authorize.test.ts` | Unit | Exhaustive positive/negative matrix |
-| Authentication | `src/auth/__tests__/authenticate.test.ts` | Unit | Token handling + middleware |
-| Permission middleware | `src/auth/__tests__/middleware.test.ts` | Unit | 401/403/next() paths |
-| API integration | `src/__tests__/integration.test.ts` | Integration | Full HTTP request/response |
+| Roles structure | `tests/scoped-api-keys.test.ts` | Unit | Matrix integrity checks |
+| Authorization logic | `tests/scoped-api-keys.test.ts` | Unit | Exhaustive positive/negative matrix |
+| Authentication | `tests/auth.test.ts` | Unit | Token handling + middleware |
+| Permission middleware | `tests/auth.test.ts` | Unit | 401/403/next() paths |
+| API integration | `tests/app.test.ts` | Integration | Full HTTP request/response |

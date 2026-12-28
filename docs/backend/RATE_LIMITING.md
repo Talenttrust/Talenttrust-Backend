@@ -1,6 +1,6 @@
 # Rate Limiting & Abuse Guard
 
-**Location:** `src/middleware/rateLimiter.ts` + `src/lib/rateLimitStore.ts`  
+**Location:** `src/rateLimit.ts` + `src/rateLimit.ts`  
 **Feature branch:** `feature/backend-10-rate-limiting-and-abuse-guard`
 
 ---
@@ -179,4 +179,4 @@ npm test              # run all tests with coverage report
 npm run test:coverage # explicit coverage run
 ```
 
-Expected output: ≥ 95 % coverage on branches, functions, lines, and statements for `src/middleware/rateLimiter.ts` and `src/utils/rateLimitStore.ts`.
+Expected output: ≥ 95 % coverage on branches, functions, lines, and statements for `src/rateLimit.ts` and `src/rateLimit.ts`.

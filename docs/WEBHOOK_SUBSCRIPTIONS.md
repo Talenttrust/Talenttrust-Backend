@@ -69,4 +69,4 @@ When a secret is configured on the subscription, outgoing POST requests will inc
 - `X-Signature`: Hex-encoded SHA256 HMAC of the stringified request payload (`sha256=<signature>`) signed using the subscription's `secret`.
 - `X-Timestamp`: Epoch timestamp (in milliseconds) when the payload signature was created.
 
-Verification is implemented in `src/utils/webhook-signing.util.ts`.
+Verification is implemented in `src/webhooks.ts`.

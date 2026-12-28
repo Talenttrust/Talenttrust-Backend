@@ -20,8 +20,8 @@ The new schemas provide:
 
 ## Schema Files
 
-- `src/modules/contracts/dto/milestones.dto.ts` - Validation schemas
-- `src/modules/contracts/dto/milestones.dto.test.ts` - Unit tests for schemas
+- `src/validation/schemas.ts` - Validation schemas
+- `tests/validation.test.ts` - Unit tests for schemas
 
 ## Request Schemas
 
@@ -344,7 +344,7 @@ Potential areas for future work:
 ## References
 
 - Zod documentation: https://zod.dev
-- Validation middleware: `src/middleware/validate.middleware.ts`
-- Contract DTOs: `src/modules/contracts/dto/contract.dto.ts`
-- Milestones controller: `src/controllers/milestones.softdelete.controller.ts`
-- Contracts routes: `src/routes/contracts.routes.ts`
+- Validation middleware: `src/validation/middleware.ts`
+- Contract DTOs: `src/validation/schemas.ts`
+- Milestones controller: `src/routes/contracts.ts`
+- Contracts routes: `src/routes/contracts.ts`

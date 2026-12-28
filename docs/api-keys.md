@@ -8,7 +8,7 @@ API keys provide a secure way for internal services and external integrations to
 
 > **Route mounting note:** The management endpoints described below
 > (`POST/GET /api/v1/api-keys`, `GET/POST/DELETE /api/v1/api-keys/:id`, `.../rotate`)
-> are implemented in [`src/routes/apiKeys.routes.ts`](../src/routes/apiKeys.routes.ts)
+> are implemented in [`src/app.ts`](../src/app.ts)
 > but are **not currently registered** in [`src/app.ts`](../src/app.ts) or
 > [`src/index.ts`](../src/index.ts). If you are running this backend as-is, mount
 > the router before relying on these endpoints, e.g.:
@@ -94,13 +94,13 @@ contracts:*        # Can perform any action on contracts
 
 The `/api/v1/api-keys*` management endpoints below are protected by
 **user** authentication, not by an API key. They currently use the bearer-token
-scheme implemented in [`src/auth/authenticate.ts`](../src/auth/authenticate.ts)
+scheme implemented in [`src/auth/middleware.ts`](../src/auth/middleware.ts)
 (`authenticateMiddleware`) plus the role-based access-control matrix in
-[`src/auth/roles.ts`](../src/auth/roles.ts) (`requirePermission('api-keys', <action>)`)
+[`src/auth/scopes.ts`](../src/auth/scopes.ts) (`requirePermission('api-keys', <action>)`)
 — this is the same lightweight scheme documented in the root
 [README's Authentication section](../README.md#authentication) (e.g. the
 `demo-admin-token` / `demo-user-token` bearer values), **not** the production
-JWT stack described in [AUTH.md](../AUTH.md). A token is a base64-encoded
+JWT stack described in [AUTH.md](./auth-flow.md). A token is a base64-encoded
 JSON object of the shape `{ "userId": "u1", "role": "freelancer" }`, sent as
 `Authorization: Bearer <base64-token>`.
 
@@ -272,7 +272,7 @@ Authorization: Bearer <user-token>
 | `*:action` | Grants the action on **any** resource (e.g., `*:read`). |
 | `*` | Grants full access; should only be used for admin keys. |
 
-> **Note:** Scopes are validated in `src/auth/apiKeyMiddleware.ts` and must match one of the above patterns.
+> **Note:** Scopes are validated in `src/auth/scopedApiKeyMiddleware.ts` and must match one of the above patterns.
 
 ## Rotation Process Checklist
 

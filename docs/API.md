@@ -28,7 +28,7 @@ All API endpoints return a consistent JSON envelope.
 
 ### Helper Functions
 
-Use `ok(res, data, meta?, status?)` and `fail(res, code, message, status?)` from `src/utils/apiResponse.ts` in all controllers.
+Use `ok(res, data, meta?, status?)` and `fail(res, code, message, status?)` from `src/errors.ts` in all controllers.
 
 - `requestId` is always included from `res.locals.requestId`
 - Falls back to `"unknown"` if requestId is not set
@@ -50,7 +50,7 @@ http://localhost:3001/api/v1
 ## Request Sanitization
 
 Incoming request data is sanitized by the `sanitize` middleware
-(`src/middleware/sanitize.ts`) before it reaches route handlers. The
+(`src/validation/middleware.ts`) before it reaches route handlers. The
 sanitization contract is:
 
 - **Scope:** `req.body`, `req.query`, and `req.params` are sanitized recursively
@@ -175,7 +175,7 @@ Use the returned `requestId` when contacting support; it ties the response to re
 
 ### Request Validation Middleware
 
-All request validation is consolidated in `src/middleware/validate.middleware.ts`.
+All request validation is consolidated in `src/validation/middleware.ts`.
 
 | Middleware | Purpose | Import Path |
 |---|---|---|
@@ -201,7 +201,7 @@ The deprecated paths `./validation` and `./requestValidation` are thin re-export
 }
 ```
 
-The `details` array uses the `ValidationIssue` shape from `src/errors/appError.ts` (`path: string[]`, `message: string`, `code: string`).
+The `details` array uses the `ValidationIssue` shape from `src/errors.ts` (`path: string[]`, `message: string`, `code: string`).
 
 ## Configuration API
 ### Get Application Configuration

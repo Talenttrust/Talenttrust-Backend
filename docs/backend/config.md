@@ -1,7 +1,7 @@
 # Configuration Guide
 
 TalentTrust Backend uses a centralized configuration module located at
-`src/config/` and a composition root at `src/appConfiguration.ts`. All environment variables are parsed, validated, and
+`src/config.ts` and a composition root at `src/config.ts`. All environment variables are parsed, validated, and
 type-checked at startup so misconfigurations fail fast with a clear error
 message.
 
@@ -53,13 +53,13 @@ See [`docs/milestones.md`](../milestones.md#feature-flag-milestones_enabled) for
 ### Module Structure
 
 ```
-src/config/
+src/config.ts
 ├── env.schema.ts     # Zod schema for environment variables
 ├── environment.ts    # Main configuration loader and interface
 ├── secrets.ts        # Secrets manager and EnvSecret implementation
 └── environment.test.ts # Configuration tests
-src/appConfiguration.ts   # Composition root and validation boundary for the app configuration
-src/appConfiguration.test.ts # Boundary, duplicate, and regression tests
+src/config.ts   # Composition root and validation boundary for the app configuration
+tests/config.test.ts # Boundary, duplicate, and regression tests
 ```
 
 ### Validation Rules (powered by Zod)
@@ -75,7 +75,7 @@ src/appConfiguration.test.ts # Boundary, duplicate, and regression tests
 - `**Unknown keys**` are rejected by default. Pass `allowUnknownKeys: true` to opt out for forward compatibility.
 - `**Fail-Fast**`: If validation fails, the application prints a safe error (no secret values leaked) and exits with code `1.`
 
-### Boundary Behaviour (`src/appConfiguration.ts`)
+### Boundary Behaviour (`src/config.ts`)
 
 `validateAppConfiguration(input, options?)` enforces the following invariants:
 
@@ -93,19 +93,14 @@ The returned object is deep-frozen, so consumers cannot mutate configuration aft
 ### Adding a New Variable
 
 1. Add the variable to `.env.example` with a comment.
-2. Add the field to the `envSchema` in `src/config/env.schema.ts`.
-3. If it needs to be mapped to the `EnvironmentConfig` interface, update `src/config/environment.ts`.
-4. If it is part of the app configuration boundary, add it to `src/appConfiguration.ts` and document its validation rules above.
-5. Add tests in `src/config/environment.test.ts` and `src/appConfiguration.test.ts`.
+2. Add the field to the `envSchema` in `src/config.ts`.
+3. If it needs to be mapped to the `EnvironmentConfig` interface, update `src/config.ts`.
+4. If it is part of the app configuration boundary, add it to `src/config.ts` and document its validation rules above.
+5. Add tests in `tests/config.test.ts` and `tests/config.test.ts`.
 6. Update this document and `README.md`.
 
 
 ## Security Notes
-
-The separate `AppConfig` compatibility loader in `src/appConfiguration.ts` keeps
-its existing gateway policy shape and accepts an explicit environment. See
-[AppConfig compatibility](./app-configuration-compatibility.md) for its input,
-SSRF isolation, retry, and diagnostic rules.
 
 - **Never log secrets.** The config module does not log any values. Avoid
   printing the full config object in production.

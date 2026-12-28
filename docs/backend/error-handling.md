@@ -44,7 +44,7 @@ All handled API errors return the same JSON shape:
 
 ### errorHandler middleware coverage
 
-`src/middleware/errorHandlers.test.ts` provides isolated unit coverage for the
+`tests/errors.test.ts` provides isolated unit coverage for the
 terminal error-handling middleware. It drives the handler with mock req/res/next
 (no live server) and asserts:
 

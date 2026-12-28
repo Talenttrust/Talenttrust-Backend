@@ -8,16 +8,16 @@ the places where recovery still requires an application maintenance action.
 
 | Component | Path | Responsibility |
 |---|---|---|
-| HTTP routes | `src/routes/reputation.routes.ts` | Authenticates requests and enforces `reviews.read` or `reviews.create` permissions |
-| Controller | `src/controllers/reputation.controller.ts` | Maps service and validation failures to HTTP responses |
-| Reputation service | `src/services/reputation.service.ts` | Applies rating rules, calculates scores, persists ratings, and writes audit events |
-| Repository | `src/repositories/reputationRepository.ts` | Reads and writes `reputation_entries` in SQLite |
-| Recompute processor | `src/queue/processors/reputation-recompute-processor.ts` | Recomputes profiles in pages and isolates failures by subject |
-| Queue manager | `src/queue/queue-manager.ts` | Runs BullMQ workers, retries jobs, and exposes queue health |
+| HTTP routes | `src/app.ts` | Authenticates requests and enforces `reviews.read` or `reviews.create` permissions |
+| Controller | `src/app.ts` | Maps service and validation failures to HTTP responses |
+| Reputation service | `src/store/reputation.ts` | Applies rating rules, calculates scores, persists ratings, and writes audit events |
+| Repository | `src/store/reputation.ts` | Reads and writes `reputation_entries` in SQLite |
+| Recompute processor | `src/services/reputation-scheduler.service.ts` | Recomputes profiles in pages and isolates failures by subject |
+| Queue manager | `src/services/reputation-scheduler.service.ts` | Runs BullMQ workers, retries jobs, and exposes queue health |
 | Scheduler service | `src/services/reputation-scheduler.service.ts` | Can enqueue periodic or manual recomputes |
-| Checkpoint store | `src/models/reputation-checkpoint.store.ts` | Tracks recompute progress in process memory |
-| Profile store | `src/models/reputation.store.ts` | Holds recomputed profiles in process memory |
-| Audit service | `src/audit/service.ts` | Records `REPUTATION_UPDATED` after a rating is stored |
+| Checkpoint store | `src/store/reputation.ts` | Tracks recompute progress in process memory |
+| Profile store | `src/store/reputation.ts` | Holds recomputed profiles in process memory |
+| Audit service | `src/audit.ts` | Records `REPUTATION_UPDATED` after a rating is stored |
 
 The API is mounted at `/api/v1/reputation` in `src/app.ts`.
 
@@ -57,7 +57,7 @@ rather than an acceptable production state.
 | `QUEUE_JOB_TIMEOUT_REPUTATION_UPDATE_MS` | default timeout | Timeout override for reputation update jobs |
 | `QUEUE_JOB_TIMEOUT_REPUTATION_RECOMPUTE_MS` | default timeout | Timeout override for reputation recompute jobs |
 
-Retry policies are defined in `src/queue/retry-policy.ts`:
+Retry policies are defined in `src/webhooks.ts`:
 
 | Queue | Attempts | Backoff |
 |---|---:|---|
@@ -269,8 +269,7 @@ After recovery:
 
 - [Reputation system](backend/reputation-system.md)
 - [Reputation scoring](reputation-scoring.md)
-- [Queue processors](queue-processors.md)
-- [Queue configuration](configuration.md)
+- [Configuration](configuration.md)
 - [Audit log](audit.md)
 - [Environment variables](backend/environment-variables.md)
 - [Structured logging](backend/structured-logging.md)

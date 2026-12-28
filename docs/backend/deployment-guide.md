@@ -18,17 +18,17 @@ Development → Staging → Production
 
 ### Key Components
 
-1. **Environment Configuration** (`src/config/environment.ts`)
+1. **Environment Configuration** (`src/config.ts`)
    - Manages environment-specific settings
    - Validates configuration for each environment
    - Supports multiple deployment targets
 
-2. **Deployment Validator** (`src/deployment/validator.ts`)
+2. **Deployment Validator** (`src/deploy.ts`)
    - Pre-deployment validation checks
    - Configuration validation
    - Health check capabilities
 
-3. **Environment Promoter** (`src/deployment/promoter.ts`)
+3. **Environment Promoter** (`src/deploy.ts`)
    - Manages promotion between environments
    - Enforces promotion paths
    - Provides rollback capabilities
@@ -138,7 +138,7 @@ All environments require:
 ### Promoting a Deployment
 
 ```typescript
-import { promoteDeployment } from './src/deployment/promoter';
+import { promoteDeployment } from './src/deploy.ts';
 
 const result = await promoteDeployment({
   from: 'staging',
@@ -167,7 +167,7 @@ if (result.success) {
 ### Performing a Rollback
 
 ```typescript
-import { rollbackDeployment } from './src/deployment/promoter';
+import { rollbackDeployment } from './src/deploy.ts';
 
 const result = await rollbackDeployment({
   environment: 'production',
@@ -231,13 +231,13 @@ request to the `/health/ready` endpoint of the deployed service.
 
 #### `performHealthCheck` — Real HTTP Probe
 
-`performHealthCheck(baseUrl, httpClient?)` in `src/deployment/validator.ts`
+`performHealthCheck(baseUrl, httpClient?)` in `src/deploy.ts`
 implements a production-grade readiness probe with the following guarantees:
 
 **What it does**
 
 1. **SSRF guard** — `baseUrl` is validated by `isSafeUrl` from
-   `src/utils/ssrf.ts` before any network call is made.
+   `src/webhooks.ts` before any network call is made.
    Private addresses (RFC-1918, loopback 127.x, link-local 169.254.x,
    IPv6 ULA/loopback, cloud metadata) are blocked in all environments.
    In production (`NODE_ENV=production`) the block is unconditional and
@@ -294,7 +294,7 @@ interface HealthCheckResult {
 **Usage example**
 
 ```typescript
-import { performHealthCheck } from './src/deployment/validator';
+import { performHealthCheck } from './src/deploy.ts';
 
 // Default (real network, 5 s timeout)
 const result = await performHealthCheck('https://api.example.com');

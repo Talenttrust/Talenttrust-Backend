@@ -91,24 +91,24 @@ flowchart TD
 ## Global App Middleware (Ingress)
 
 Every request to `/api/v1/contracts/*` passes through the following chain
-registered in [app.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/app.ts#L63-L127).
+registered in [app.ts](../src/app.ts#L63-L127).
 
 | Step | Middleware | Source | Purpose |
 |------|-----------|--------|---------|
-| 1 | `applySecurityMiddleware` | [middleware/security.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/security.ts) | Helmet headers + CORS allowlist via `CORS_ALLOWED_ORIGINS` |
-| 2 | `requestIdMiddleware` | [middleware/requestId.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/requestId.ts) | Reads/injects `X-Request-Id`; available on `res.locals.requestId` |
-| 3 | `createRequestLimitsMiddleware` | [middleware/requestLimits.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/requestLimits.ts) | Caps body size, URL length, and header count to block abuse |
+| 1 | `applySecurityMiddleware` | [middleware/security.ts](../src/app.ts) | Helmet headers + CORS allowlist via `CORS_ALLOWED_ORIGINS` |
+| 2 | `requestIdMiddleware` | [middleware/requestId.ts](../src/middleware/requestLogger.ts) | Reads/injects `X-Request-Id`; available on `res.locals.requestId` |
+| 3 | `createRequestLimitsMiddleware` | [middleware/requestLimits.ts](../src/app.ts) | Caps body size, URL length, and header count to block abuse |
 | 4 | `express.json()` | Express | Parses JSON body; rejects malformed JSON with 400 |
-| 5 | `httpLoggerMiddleware` | [middleware/httpLogger.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/httpLogger.ts) | Structured request/response logging with PII redaction |
-| 6 | `metricsService.trackHttpRequest` | [observability/metrics-service.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/observability/metrics-service.ts) | HTTP duration + status counters per route |
+| 5 | `httpLoggerMiddleware` | [middleware/httpLogger.ts](../src/middleware/requestLogger.ts) | Structured request/response logging with PII redaction |
+| 6 | `metricsService.trackHttpRequest` | [observability/metrics-service.ts](../src/metrics.ts) | HTTP duration + status counters per route |
 
-Routes are mounted at [app.ts#L96](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/app.ts#L96):
+Routes are mounted at [app.ts#L96](../src/app.ts#L96):
 
 ```ts
 app.use('/api/v1/contracts', contractsModuleRouter);
 ```
 
-The router is exported from [routes/contracts.routes.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts)
+The router is exported from [routes/contracts.routes.ts](../src/routes/contracts.ts)
 via `createContractsRouter()` which wires the DB, repository, service, and
 controller together at route-registration time.
 
@@ -117,7 +117,7 @@ controller together at route-registration time.
 ## Route Table & Handler Chain
 
 All contracts endpoints are defined in
-[contracts.routes.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts#L110-L201).
+[contracts.routes.ts](../src/routes/contracts.ts).
 Each route composes a specific middleware order — the ordering is security-
 sensitive, so each route is documented individually below.
 
@@ -127,10 +127,10 @@ sensitive, so each route is documented individually below.
 validateContractQuery → requireAuth → requirePermission → controller.getContracts
 ```
 
-1. **`validateContractQuery`** — inlined function at [contracts.routes.ts#L68-L101](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts#L68-L101).
+1. **`validateContractQuery`** — inlined function at [contracts.routes.ts#L68-L101](../src/routes/contracts.ts).
    Runs **before** auth so malformed `page`/`limit`/`status`/`sortBy`/UUID params
    are rejected with 400 without burning an auth check. After Zod validation
-   against `contractQuerySchema` ([contract.dto.ts#L278-L308](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contract.dto.ts#L278-L308))
+   against `contractQuerySchema` ([contract.dto.ts#L278-L308](../src/validation/schemas.ts))
    unknown query keys (`admin`, `debug`, etc.) are **stripped** from `req.query`
    before the controller sees them.
 
@@ -138,7 +138,7 @@ validateContractQuery → requireAuth → requirePermission → controller.getCo
 
 3. **`requirePermission('contracts', 'list')`** — see [Authorization](#authorization) below.
 
-4. **`controller.getContracts`** — [contracts.controller.ts#L29-L61](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts#L29-L61).
+4. **`controller.getContracts`** — [contracts.controller.ts#L29-L61](../src/routes/contracts.ts).
    Parses pagination, calls `service.getAllContracts()`, applies page slice,
    maps to `ContractResponseDto`, returns 200 with metadata.
 
@@ -148,20 +148,20 @@ validateContractQuery → requireAuth → requirePermission → controller.getCo
 validateContractId → requireAuth → requirePermission(…, getContractOwnerId) → controller.getContractById
 ```
 
-1. **`validateContractId`** — inlined at [contracts.routes.ts#L30-L50](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts#L30-L50).
+1. **`validateContractId`** — inlined at [contracts.routes.ts#L30-L50](../src/routes/contracts.ts).
    Rejects empty IDs or IDs exceeding `CONTRACT_ID_MAX_LENGTH` (128 chars).
    Runs **before auth** — oversized or obviously-invalid IDs never hit the DB.
-   Uses `contractIdParamSchema` from [contract.dto.ts#L258-L265](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contract.dto.ts#L258-L265).
+   Uses `contractIdParamSchema` from [contract.dto.ts#L258-L265](../src/validation/schemas.ts).
 
 2. **`requireAuth`** — see below.
 
 3. **`requirePermission('contracts', 'read', getContractOwnerId)`** — ownership
-   check via `getContractOwnerId` at [contracts.routes.ts#L121-L124](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts#L121-L124).
+   check via `getContractOwnerId` at [contracts.routes.ts#L121-L124](../src/routes/contracts.ts).
    Resolves the contract's `clientId` from the repository. If the contract
    does not exist, returns **404** (not 403) to avoid leaking existence.
    See [Authorization](#authorization).
 
-4. **`controller.getContractById`** — [contracts.controller.ts#L63-L77](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts#L63-L77).
+4. **`controller.getContractById`** — [contracts.controller.ts#L63-L77](../src/routes/contracts.ts).
    Calls `service.getContractById()`. Returns 404 `NotFoundError` if missing.
 
 ### POST /api/v1/contracts — Create contract
@@ -172,10 +172,10 @@ requireAuth → requirePermission → contractCreateIdempotencyMiddleware → va
 
 1. **`requireAuth`** + **`requirePermission('contracts', 'create')`** — auth
    runs before idempotency so idempotency keys are always user-scoped (see
-   [contractIdempotency.ts#L77-L89](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/contractIdempotency.ts#L77-L89):
+   [contractIdempotency.ts#L77-L89](../src/idempotency.ts):
    rejects with 401 if no user scope can be resolved as a fail-closed guard).
 
-2. **`contractCreateIdempotencyMiddleware`** — [middleware/contractIdempotency.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/contractIdempotency.ts).
+2. **`contractCreateIdempotencyMiddleware`** — [middleware/contractIdempotency.ts](../src/idempotency.ts).
    - Requires `Idempotency-Key` header (400 if missing).
    - Scopes the key to the authenticated user via SHA-256: `sha256(userId:key)`.
    - Computes a payload hash from a **canonical JSON** serialization (sorted
@@ -187,13 +187,13 @@ requireAuth → requirePermission → contractCreateIdempotencyMiddleware → va
    - On first execution, intercepts `res.json()` to stash `{statusCode, body}`
      in `defaultIdempotencyStore` before the response is sent.
 
-3. **`validateSchema(createContractSchema)`** — [middleware/validate.middleware.ts#L35-L63](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/validate.middleware.ts#L35-L63).
+3. **`validateSchema(createContractSchema)`** — [middleware/validate.middleware.ts#L35-L63](../src/validation/middleware.ts).
    Wraps the body with `{body: req.body}` and parses through Zod. The schema
-   is in [contract.dto.ts#L139-L182](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contract.dto.ts#L139-L182):
+   is in [contract.dto.ts#L139-L182](../src/validation/schemas.ts):
    - Required: `title`, `description`, `clientId`, `budget`.
    - Optional: `freelancerId`, `deadline`, `status`, `terms`, `milestones`.
    - `.strip()` drops unknown keys from the body (not `.strict()` — the
-     write-path strictness is reserved for PATCH [updateContractSchema](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contract.dto.ts#L112-L131)).
+     write-path strictness is reserved for PATCH [updateContractSchema](../src/validation/schemas.ts)).
    - Milestone count is intentionally **not** capped here; that's enforced by
      the service layer's `validateContractBounds` which returns a 422
      `contract_bounds_error` — a distinct error code the schema layer must
@@ -201,8 +201,8 @@ requireAuth → requirePermission → contractCreateIdempotencyMiddleware → va
    - On validation failure: returns 400 with structured `validation_error`
      details (path, message, code) plus the scoped `requestId`.
 
-4. **`controller.createContract`** — [contracts.controller.ts#L79-L96](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts#L79-L96).
-   Maps the DTO via `toCreateContractDto` ([contracts-boundary.dto.ts#L55-L73](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contracts-boundary.dto.ts#L55-L73))
+4. **`controller.createContract`** — [contracts.controller.ts#L79-L96](../src/routes/contracts.ts).
+   Maps the DTO via `toCreateContractDto` ([contracts-boundary.dto.ts#L55-L73](../src/validation/schemas.ts))
    to isolate transport types from service types. Calls `service.createContract()`.
    Catches `ContractBoundsError` and returns a 422 `contract_bounds_error`.
    Returns 201 on success with the mapped response DTO.
@@ -218,11 +218,11 @@ validateContractId → requireAuth → requirePermission(…, getContractOwnerId
 
 2. **Auth + ownership** — same as GET-by-id.
 
-3. **`validateUpdateContract`** — [validation.middleware.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/validation.middleware.ts).
+3. **`validateUpdateContract`** — [validation.middleware.ts](../src/validation/middleware.ts).
    Three-step ordered validation, each short-circuits via `next(error)`:
    1. **Version absent?** → `MissingVersionError` (custom 400 `ERR_MISSING_VERSION`).
    2. **Version not non-negative integer?** → `InvalidVersionError` (custom 400 `ERR_INVALID_VERSION`).
-   3. **Full body schema** against `updateContractSchema` ([contract.dto.ts#L112-L131](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contract.dto.ts#L112-L131)).
+   3. **Full body schema** against `updateContractSchema` ([contract.dto.ts#L112-L131](../src/validation/schemas.ts)).
       Uses `.strict()` on both the body object and each milestone so unknown
       keys (e.g. injected `admin: true` or milestone `payoutOverride`) are
       **rejected** with 400 rather than silently dropped. This is the
@@ -231,8 +231,8 @@ validateContractId → requireAuth → requirePermission(…, getContractOwnerId
       defense-in-depth), converts to `InvalidVersionError` so the client
       sees the same semantic error code.
 
-4. **`controller.updateContract`** — [contracts.controller.ts#L98-L116](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts#L98-L116).
-   Maps body via `toUpdateContractDto` ([contracts-boundary.dto.ts#L79-L100](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contracts-boundary.dto.ts#L79-L100)),
+4. **`controller.updateContract`** — [contracts.controller.ts#L98-L116](../src/routes/contracts.ts).
+   Maps body via `toUpdateContractDto` ([contracts-boundary.dto.ts#L79-L100](../src/validation/schemas.ts)),
    calls `service.updateContract()`, catches `ContractBoundsError` as 422.
 
 ### DELETE /api/v1/contracts/:id — Delete contract
@@ -245,32 +245,32 @@ validateContractId → requireAuth → requirePermission(…, getContractOwnerId
 
 2. **Auth + ownership** — same pattern.
 
-3. **`controller.deleteContract`** — [contracts.controller.ts#L118-L129](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts#L118-L129).
+3. **`controller.deleteContract`** — [contracts.controller.ts#L118-L129](../src/routes/contracts.ts).
    Calls `service.deleteContract()`, which throws 404 if nothing was deleted.
 
 ---
 
 ## Authentication
 
-Implemented in [middleware/authorization.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/authorization.ts#L94-L140).
+Implemented in [middleware/authorization.ts](../src/auth/middleware.ts).
 
 ### Flow (`requireAuth`)
 
 1. Extract bearer token via `extractBearerToken` from
-   [lib/authHelpers.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/lib/authHelpers.ts).
+   [lib/authHelpers.ts](../src/auth/middleware.ts).
    Missing/malformed `Authorization` → **401**.
 2. `jwt.verify(token, JWT_SECRET, JWT_VERIFY_OPTIONS)`:
    - Signature algorithm is **pinned to HS256** via `JWT_VERIFY_OPTIONS` in
-     [auth/jwtConfig.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/auth/jwtConfig.ts).
+     [auth/jwtConfig.ts](../src/auth/jwt.ts).
      `alg: none` and RS/HS confusion are rejected before signature check.
    - `exp` claim is enforced natively by the library → **401 Token has expired**.
 3. Required claims guard: `sub` + `email` must be present → **401 missing claims**.
 4. Role re-validation: `decoded.role` is checked against `ALL_ROLES = {admin, auditor, client, freelancer}`
-   via `isValidRole()` ([lib/authorization.ts#L16-L18](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/lib/authorization.ts#L16-L18)).
+   via `isValidRole()` ([lib/authorization.ts#L16-L18](../src/auth/scopes.ts)).
    Arbitrary role strings in a signed-but-maliciously-issued token are caught
    here → **401 unrecognised role**.
 5. Attach `req.user = {id, email, role}` (typing via `AuthenticatedRequest` in
-   [lib/types.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/lib/types.ts)).
+   [lib/types.ts](../src/store/types.ts)).
 
 ### JWT Payload shape
 
@@ -288,9 +288,9 @@ Implemented in [middleware/authorization.ts](file:///c:/Users/USER/downloads/dri
 
 ## Authorization
 
-Implemented in [middleware/authorization.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/authorization.ts#L208-L277)
+Implemented in [middleware/authorization.ts](../src/auth/middleware.ts)
 and backed by the exhaustive `PERMISSION_MATRIX` in
-[lib/authorization.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/lib/authorization.ts#L64-L145).
+[lib/authorization.ts](../src/auth/scopes.ts).
 
 ### The contracts cell in the matrix
 
@@ -316,7 +316,7 @@ Where:
      whether a forbidden record exists).
    - Stores resolved owner ID in-scope for the matrix evaluator.
 3. **`isAuthorized({user, resource, action, resourceOwnerId})`** —
-   [lib/authorization.ts#L184-L265](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/lib/authorization.ts#L184-L265):
+   [lib/authorization.ts#L184-L265](../src/auth/scopes.ts):
    1. Runtime deny-by-default safety net — if any of `resource`/`action`/
       `role` triplet isn't in the matrix, log a structured `warn` and deny.
    2. Cell value `false` → deny (403).
@@ -332,7 +332,7 @@ Where:
 ### Ownership resolution for contracts
 
 The resolver `getContractOwnerId` at
-[contracts.routes.ts#L121-L124](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/routes/contracts.routes.ts#L121-L124)
+[contracts.routes.ts#L121-L124](../src/routes/contracts.ts)
 returns `contract.clientId`, so the **client** is treated as the canonical
 owner for `ownOnly` checks. Freelancers match the `OWN` cell when their
 `user.id` is also present as `contract.freelancerId` — this works because
@@ -347,14 +347,14 @@ because it falls through to the final case when `resourceOwnerId === user.id`).
 ## Handler / Controller Layer
 
 The controller is `ContractsController` in
-[controllers/contracts.controller.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/controllers/contracts.controller.ts).
+[controllers/contracts.controller.ts](../src/routes/contracts.ts).
 It's instantiated via `createContractsController(service)` which binds methods
 so they can be passed directly as Express handlers without losing `this`.
 
 ### Responsibilities
 
 1. **DTO boundary mapping** — uses explicit mappers from
-   [contracts-boundary.dto.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/modules/contracts/dto/contracts-boundary.dto.ts)
+   [contracts-boundary.dto.ts](../src/validation/schemas.ts)
    so transport-only fields (description, deadline, terms, milestones) never
    leak into the service domain, and the persistence `Contract` shape never
    leaks back onto the wire:
@@ -362,12 +362,12 @@ so they can be passed directly as Express handlers without losing `this`.
    - `toUpdateContractDto` — inbound from `UpdateContractRequestDto` to `UpdateContractDto`.
    - `toContractResponseDto` — outbound from `Contract` to `ContractResponseDto`.
 2. **Pagination parsing** — for list endpoints: `parsePaginationQuery` +
-   `applyPagination` from [utils/pagination.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/utils/pagination.ts).
+   `applyPagination` from [utils/pagination.ts](../src/store/listing.ts).
 3. **HTTP error specialization** — catches `ContractBoundsError` and remaps
    to HTTP 422 with code `contract_bounds_error` (distinct from the 400
    validation_error used by the schema layer).
 4. **Standard response envelope** — uses `ok()` / `fail()` from
-   [utils/apiResponse.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/utils/apiResponse.ts).
+   [utils/apiResponse.ts](../src/errors.ts).
 5. **404 for missing records** — throws `NotFoundError` for GET-by-id when
    service returns undefined.
 
@@ -376,15 +376,15 @@ so they can be passed directly as Express handlers without losing `this`.
 ## Service Layer
 
 `ContractsService` lives at
-[services/contracts.service.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/services/contracts.service.ts).
+[services/contracts.service.ts](../src/store/contracts.ts).
 It's the business-logic boundary between the presentation layer and persistence.
 
 ### createContract
 
-At [contracts.service.ts#L61-L100](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/services/contracts.service.ts#L61-L100):
+At [contracts.service.ts#L61-L100](../src/store/contracts.ts):
 
 1. **Global bounds check** via `validateContractBounds(budget, milestones)`
-   from [contracts/bounds.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/contracts/bounds.ts#L51-L83).
+   from [contracts/bounds.ts](../src/validation/schemas.ts).
    Enforces hard policy caps:
    - Budget ≤ `MAX_CONTRACT_AMOUNT_STROOPS` (10,000,000 XLM = 100_000_000_000_000 stroops)
    - Milestone count ≤ `MAX_MILESTONES_PER_CONTRACT` (20)
@@ -397,13 +397,13 @@ At [contracts.service.ts#L61-L100](file:///c:/Users/USER/downloads/drips/Talentt
 3. **Repository create** — delegates to `contractRepository.create()` with
    mapped fields (`budget` is stored as `amount`, `status` defaults to `draft`).
 4. **Soroban prepareEscrow** — best-effort call to
-   [services/soroban.service.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/services/soroban.service.ts)
+   [services/soroban.service.ts](../src/stellar/client.ts)
    to prepare the on-chain escrow. Failure is logged as a warning and **does
    not fail the API call** — this is an eventually-consistent notification.
 
 ### updateContract (Optimistic Concurrency Control)
 
-At [contracts.service.ts#L130-L167](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/services/contracts.service.ts#L130-L167):
+At [contracts.service.ts#L130-L167](../src/store/contracts.ts):
 
 1. **Defense-in-depth version validation** — re-checks that `version` is
    present and is a non-negative integer, throwing `MissingVersionError` /
@@ -432,13 +432,13 @@ At [contracts.service.ts#L130-L167](file:///c:/Users/USER/downloads/drips/Talent
 ## Persistence Layer
 
 `ContractRepository` at
-[repositories/contractRepository.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/repositories/contractRepository.ts)
+[repositories/contractRepository.ts](../src/store/contracts.ts)
 is the SQLite-backed DAL implementing the `IContractRepository` interface.
 An `InMemoryContractRepository` is provided for tests.
 
 ### The `Contract` domain shape
 
-Defined in [db/types.ts#L29-L38](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/db/types.ts#L29-L38):
+Defined in [db/types.ts#L29-L38](../src/store/types.ts):
 
 ```ts
 interface Contract {
@@ -455,7 +455,7 @@ interface Contract {
 
 ### create
 
-At [contractRepository.ts#L123-L156](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/repositories/contractRepository.ts#L123-L156):
+At [contractRepository.ts#L123-L156](../src/store/contracts.ts):
 
 - Generates UUID via `randomUUID()`.
 - ISO timestamp via `new Date().toISOString()`.
@@ -474,7 +474,7 @@ converts snake_case DB columns (`client_id`, `freelancer_id`, `amount`,
 
 ### updateWithVersion (Atomic OCC)
 
-At [contractRepository.ts#L158-L192](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/repositories/contractRepository.ts#L158-L192):
+At [contractRepository.ts#L158-L192](../src/store/contracts.ts):
 
 **This is the single source of truth for OCC correctness.** The UPDATE is
 atomic and self-checking:
@@ -503,9 +503,9 @@ Key properties:
 
 ### findPage (Cursor pagination)
 
-At [contractRepository.ts#L201-L238](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/repositories/contractRepository.ts#L201-L238).
+At [contractRepository.ts#L201-L238](../src/store/contracts.ts).
 Uses the (createdAt, id) tie-breaker pattern from
-[contracts/cursor.repository.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/contracts/cursor.repository.ts):
+[contracts/cursor.repository.ts](../src/contracts/cursor.repository.ts):
 
 - Selects `limit + 1` rows; the extra row signals "has next page".
 - No cursor → ordered `LIMIT ?`.
@@ -525,21 +525,21 @@ service can throw 404 if nothing was deleted.
 ### Normal success flow
 
 1. Controller calls `ok(res, payload, meta?, statusOverride?)` from
-   [utils/apiResponse.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/utils/apiResponse.ts).
+   [utils/apiResponse.ts](../src/errors.ts).
 2. For POST: `contractCreateIdempotencyMiddleware`'s wrapped `res.json`
    intercepts, hashes and stores `{statusCode, body}` in the idempotency store,
    then delegates to the real `res.json`.
 3. `httpLoggerMiddleware` (outer) logs the response status and duration.
-4. Socket-level `clientError` handler installed by [app.ts#L115-L124](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/app.ts#L115-L124)
+4. Socket-level `clientError` handler installed by [app.ts#L115-L124](../src/app.ts#L115-L124)
    hardens the server edge against protocol-level malformed requests.
 
 ### Error handling
 
-Registered in [app.ts#L50-L56](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/app.ts#L50-L56):
+Registered in [app.ts#L50-L56](../src/app.ts#L50-L56):
 
 - **404** — `notFoundHandler` for unmatched routes.
 - **Global error handler** — `errorHandler` from
-  [middleware/errorHandlers.ts](file:///c:/Users/USER/downloads/drips/Talenttrust-Backend/src/middleware/errorHandlers.ts):
+  [middleware/errorHandlers.ts](../src/errors.ts):
   maps `AppError` subclasses to HTTP codes:
   - `NotFoundError` → 404 `not_found`
   - `MissingVersionError` → 400 `ERR_MISSING_VERSION`

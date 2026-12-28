@@ -1,10 +1,10 @@
 # Escrow Contract Lifecycle and Bounds Enforcement
 
-This document outlines the architecture, state transitions, security bounds, and blockchain orchestration involved in the TalentTrust decentralized freelancer escrow protocol. Contracts flow through the Controller (`src/controllers/contracts.controller.ts`), Service (`src/services/contracts.service.ts`), and Repository layers.
+This document outlines the architecture, state transitions, security bounds, and blockchain orchestration involved in the TalentTrust decentralized freelancer escrow protocol. Contracts flow through the Controller (`src/routes/contracts.ts`), Service (`src/store/contracts.ts`), and Repository layers.
 
 ## 1. Repository Layer (Unified)
 
-Contract persistence is now unified behind a single `IContractRepository` interface defined in `src/repositories/contractRepository.ts`. This replaces the previous split across `src/repositories/contractRepository.ts` and `src/repositories/contracts.repository.ts`.
+Contract persistence is now unified behind a single `IContractRepository` interface defined in `src/store/contracts.ts`. This replaces the previous split across `src/store/contracts.ts` and `src/store/contracts.ts`.
 
 ### Interface
 
@@ -44,7 +44,7 @@ Clients can dynamically discover these limits without hardcoding them by calling
 ```http
 GET /api/v1/contracts/bounds
 ```
-*Note: These limits are hard-coded policy decisions within `src/contracts/bounds.ts` and require a code review to change. There is no runtime toggle to avoid misconfiguration risks.*
+*Note: These limits are hard-coded policy decisions within `src/validation/schemas.ts` and require a code review to change. There is no runtime toggle to avoid misconfiguration risks.*
 
 ## 3. Contract Lifecycle & States
 Contracts in TalentTrust act as the off-chain representation of an upcoming or active on-chain escrow.

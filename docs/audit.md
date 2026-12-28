@@ -2,7 +2,7 @@
 
 The audit API provides immutable, tamper-evident logging of all sensitive state changes in TalentTrust. Every entry is linked via a SHA-256 hash chain, enabling integrity verification.
 
-**Cross-references:** [`src/audit/router.ts`](../src/audit/router.ts), [`src/audit/types.ts`](../src/audit/types.ts), [`src/audit/service.ts`](../src/audit/service.ts)
+**Cross-references:** [`src/app.ts`](../src/app.ts), [`src/audit.ts`](../src/audit.ts), [`src/audit.ts`](../src/audit.ts)
 
 ---
 
@@ -49,18 +49,18 @@ The audit API provides immutable, tamper-evident logging of all sensitive state 
 
 | Field | Type | Required | Description | Source |
 |-------|------|----------|-------------|--------|
-| `id` | `string (UUID)` | Yes | Unique identifier (UUID v4) | [`types.ts:43`](../src/audit/types.ts#L43) |
-| `timestamp` | `string` | Yes | ISO-8601 UTC timestamp | [`types.ts:45`](../src/audit/types.ts#L45) |
-| `action` | `string` | Yes | Sensitive action type (see [Audit Actions](#audit-actions)) | [`types.ts:47`](../src/audit/types.ts#L47) |
-| `severity` | `string` | Yes | `INFO`, `WARNING`, or `CRITICAL` | [`types.ts:49`](../src/audit/types.ts#L49) |
-| `actor` | `string` | Yes | User ID, service name, or `system` | [`types.ts:51`](../src/audit/types.ts#L51) |
-| `resource` | `string` | Yes | Resource type (e.g. `contract`, `user`, `payment`) | [`types.ts:53`](../src/audit/types.ts#L53) |
-| `resourceId` | `string` | Yes | Specific resource instance ID | [`types.ts:55`](../src/audit/types.ts#L55) |
-| `metadata` | `object` | Yes | Structured metadata (no raw PII) | [`types.ts:60`](../src/audit/types.ts#L60) |
-| `ipAddress` | `string` | No | Request origin IP | [`types.ts:62`](../src/audit/types.ts#L62) |
-| `correlationId` | `string` | No | Cross-service tracing ID | [`types.ts:64`](../src/audit/types.ts#L64) |
-| `hash` | `string` | Yes | SHA-256 hex digest (64 chars) | [`types.ts:69`](../src/audit/types.ts#L69) |
-| `previousHash` | `string` | Yes | Hash of preceding entry, or `GENESIS` for the first | [`types.ts:71`](../src/audit/types.ts#L71) |
+| `id` | `string (UUID)` | Yes | Unique identifier (UUID v4) | [`types.ts:43`](../src/audit.ts) |
+| `timestamp` | `string` | Yes | ISO-8601 UTC timestamp | [`types.ts:45`](../src/audit.ts) |
+| `action` | `string` | Yes | Sensitive action type (see [Audit Actions](#audit-actions)) | [`types.ts:47`](../src/audit.ts) |
+| `severity` | `string` | Yes | `INFO`, `WARNING`, or `CRITICAL` | [`types.ts:49`](../src/audit.ts) |
+| `actor` | `string` | Yes | User ID, service name, or `system` | [`types.ts:51`](../src/audit.ts) |
+| `resource` | `string` | Yes | Resource type (e.g. `contract`, `user`, `payment`) | [`types.ts:53`](../src/audit.ts) |
+| `resourceId` | `string` | Yes | Specific resource instance ID | [`types.ts:55`](../src/audit.ts) |
+| `metadata` | `object` | Yes | Structured metadata (no raw PII) | [`types.ts:60`](../src/audit.ts) |
+| `ipAddress` | `string` | No | Request origin IP | [`types.ts:62`](../src/audit.ts) |
+| `correlationId` | `string` | No | Cross-service tracing ID | [`types.ts:64`](../src/audit.ts) |
+| `hash` | `string` | Yes | SHA-256 hex digest (64 chars) | [`types.ts:69`](../src/audit.ts) |
+| `previousHash` | `string` | Yes | Hash of preceding entry, or `GENESIS` for the first | [`types.ts:71`](../src/audit.ts) |
 
 ---
 
@@ -111,7 +111,7 @@ After a successful `DELETE /contracts/:id` the contract record is removed from t
 | `DEPLOYMENT_PROMOTED` | Deployment | INFO |
 | `DEPLOYMENT_ROLLED_BACK` | Deployment | WARNING |
 
-> **Note:** `DEPLOYMENT_PROMOTED` and `DEPLOYMENT_ROLLED_BACK` are defined in the type system but are not included in the query filter's `VALID_ACTIONS` set ([`router.ts:30-38`](../src/audit/router.ts#L30-L38)). They cannot be used as `action` query parameter values.
+> **Note:** `DEPLOYMENT_PROMOTED` and `DEPLOYMENT_ROLLED_BACK` are defined in the type system but are not included in the query filter's `VALID_ACTIONS` set ([`router.ts:30-38`](../src/app.ts)). They cannot be used as `action` query parameter values.
 
 ---
 
@@ -157,7 +157,7 @@ GET /api/v1/audit
 
 Returns a paginated list of audit entries matching the provided filters.
 
-**Handler:** [`src/audit/router.ts:149-158`](../src/audit/router.ts#L149-L158)
+**Handler:** [`src/app.ts:149-158`](../src/app.ts)
 
 #### Headers
 
@@ -234,7 +234,7 @@ GET /api/v1/audit/:id
 
 Retrieves a single audit entry by its UUID.
 
-**Handler:** [`src/audit/router.ts:253-260`](../src/audit/router.ts#L253-L260)
+**Handler:** [`src/app.ts:253-260`](../src/app.ts)
 
 #### Headers
 
@@ -291,7 +291,7 @@ GET /api/v1/audit/integrity
 
 Verifies the tamper-evident hash chain across all stored audit entries.
 
-**Handler:** [`src/audit/router.ts:243-247`](../src/audit/router.ts#L243-L247)
+**Handler:** [`src/app.ts:243-247`](../src/app.ts)
 
 #### Headers
 
@@ -344,7 +344,7 @@ GET /api/v1/audit/export
 
 Streams an NDJSON file export for compliance downloads. Each line is one redacted `AuditEntry` in JSON.
 
-**Handler:** [`src/audit/router.ts:164-236`](../src/audit/router.ts#L164-L236)
+**Handler:** [`src/app.ts:164-236`](../src/app.ts)
 
 **Rate limit:** 5 requests per hour per user+IP ([`src/index.ts:26-33`](../src/index.ts#L26-L33))
 
@@ -381,7 +381,7 @@ GET /api/v1/audit/export?action=CONTRACT_CREATED&from=2026-01-01T00:00:00Z
 {"id":"550e8401-...","timestamp":"2026-07-24T10:01:00.000Z","action":"CONTRACT_UPDATED",...}
 ```
 
-> **Note:** The export itself creates an `ADMIN_ACTION` / `CRITICAL` severity audit entry logging the export operation ([`router.ts:194-219`](../src/audit/router.ts#L194-L219)).
+> **Note:** The export itself creates an `ADMIN_ACTION` / `CRITICAL` severity audit entry logging the export operation ([`router.ts:194-219`](../src/app.ts)).
 
 #### Errors
 
@@ -399,42 +399,42 @@ GET /api/v1/audit/export?action=CONTRACT_CREATED&from=2026-01-01T00:00:00Z
 
 ### Validation Errors (400)
 
-All validation errors use the shape `{ "error": "<message>" }` ([`router.ts:137`](../src/audit/router.ts#L137)):
+All validation errors use the shape `{ "error": "<message>" }` ([`router.ts:137`](../src/app.ts)):
 
 | Message | Source | Trigger |
 |---------|--------|---------|
-| `Invalid action: <value>` | [`router.ts:93`](../src/audit/router.ts#L93) | Unknown action query param |
-| `Invalid severity: <value>` | [`router.ts:97`](../src/audit/router.ts#L97) | Unknown severity query param |
-| `Invalid from timestamp` | [`router.ts:52`](../src/audit/router.ts#L52) | Malformed `from` date |
-| `Invalid to timestamp` | [`router.ts:52`](../src/audit/router.ts#L52) | Malformed `to` date |
-| `Invalid limit` | [`router.ts:79`](../src/audit/router.ts#L79) | Non-numeric, negative, or zero |
-| `Invalid offset` | [`router.ts:65`](../src/audit/router.ts#L65) | Non-numeric or negative |
+| `Invalid action: <value>` | [`router.ts:93`](../src/app.ts) | Unknown action query param |
+| `Invalid severity: <value>` | [`router.ts:97`](../src/app.ts) | Unknown severity query param |
+| `Invalid from timestamp` | [`router.ts:52`](../src/app.ts) | Malformed `from` date |
+| `Invalid to timestamp` | [`router.ts:52`](../src/app.ts) | Malformed `to` date |
+| `Invalid limit` | [`router.ts:79`](../src/app.ts) | Non-numeric, negative, or zero |
+| `Invalid offset` | [`router.ts:65`](../src/app.ts) | Non-numeric or negative |
 
 ### Authentication Errors (401)
 
 | Message | Source |
 |---------|--------|
-| `Missing or malformed Authorization header.` | [`authorization.ts:102`](../src/middleware/authorization.ts#L102) |
-| `Token is missing required claims.` | [`authorization.ts:115`](../src/middleware/authorization.ts#L115) |
-| `Token carries an unrecognised role.` | [`authorization.ts:122`](../src/middleware/authorization.ts#L122) |
-| `Token has expired.` | [`authorization.ts:134`](../src/middleware/authorization.ts#L134) |
-| `Invalid token.` | [`authorization.ts:138`](../src/middleware/authorization.ts#L138) |
+| `Missing or malformed Authorization header.` | [`authorization.ts:102`](../src/auth/middleware.ts) |
+| `Token is missing required claims.` | [`authorization.ts:115`](../src/auth/middleware.ts) |
+| `Token carries an unrecognised role.` | [`authorization.ts:122`](../src/auth/middleware.ts) |
+| `Token has expired.` | [`authorization.ts:134`](../src/auth/middleware.ts) |
+| `Invalid token.` | [`authorization.ts:138`](../src/auth/middleware.ts) |
 
 ### Authorization Errors (403)
 
 | Message | Source |
 |---------|--------|
-| `You do not have permission to access this resource.` | [`authorization.ts:168`](../src/middleware/authorization.ts#L168) |
+| `You do not have permission to access this resource.` | [`authorization.ts:168`](../src/auth/middleware.ts) |
 
 ### Not Found (404)
 
 | Message | Source |
 |---------|--------|
-| `Audit entry not found` | [`router.ts:256`](../src/audit/router.ts#L256) |
+| `Audit entry not found` | [`router.ts:256`](../src/app.ts) |
 
 ### Integrity Failure (409)
 
-Returns the full `IntegrityReport` with `valid: false` ([`router.ts:245`](../src/audit/router.ts#L245)).
+Returns the full `IntegrityReport` with `valid: false` ([`router.ts:245`](../src/app.ts)).
 
 ### Rate Limited (429)
 
@@ -450,8 +450,8 @@ Triggered when the export rate limit (5/hour) is exceeded.
 
 All audit endpoints require:
 
-1. **JWT Bearer token** — validated by `requireAuth` middleware ([`src/middleware/authorization.ts:94-140`](../src/middleware/authorization.ts#L94-L140))
-2. **Role check** — `requireRole('admin', 'auditor')` ([`src/middleware/authorization.ts:156-174`](../src/middleware/authorization.ts#L156-L174))
+1. **JWT Bearer token** — validated by `requireAuth` middleware ([`src/auth/middleware.ts:94-140`](../src/auth/middleware.ts))
+2. **Role check** — `requireRole('admin', 'auditor')` ([`src/auth/middleware.ts:156-174`](../src/auth/middleware.ts))
 
 ### Permission Matrix
 
@@ -480,7 +480,7 @@ Algorithm: HS256.
 
 ## Tamper-Evident Hash Chain
 
-Each audit entry carries a SHA-256 hash of its content fields concatenated with the previous entry's hash ([`src/audit/store.ts:29-46`](../src/audit/store.ts#L29-L46)).
+Each audit entry carries a SHA-256 hash of its content fields concatenated with the previous entry's hash ([`src/audit.ts:29-46`](../src/audit.ts)).
 
 ### Hash Computation
 
@@ -492,7 +492,7 @@ hash = SHA-256(JSON({ id, timestamp, action, severity, actor, resource,
 
 ### Chain Properties
 
-- **First entry:** `previousHash` is the sentinel value `GENESIS` ([`store.ts:22`](../src/audit/store.ts#L22))
+- **First entry:** `previousHash` is the sentinel value `GENESIS` ([`store.ts:22`](../src/audit.ts))
 - **Subsequent entries:** `previousHash` equals the `hash` of the preceding entry
 - **Verification:** Walk the chain from entry 0, recomputing each hash and checking linkage
 
@@ -503,13 +503,13 @@ hash = SHA-256(JSON({ id, timestamp, action, severity, actor, resource,
 | Valid | `200` | `valid: true`, `totalEntries`, `checkedAt` |
 | Corrupted | `409` | `valid: false`, `totalEntries`, `firstCorruptedIndex`, `firstCorruptedId`, `checkedAt` |
 
-Source: [`src/audit/store.ts:163-200`](../src/audit/store.ts#L163-L200), [`src/audit/sqliteRepository.ts:133-177`](../src/audit/sqliteRepository.ts#L133-L177)
+Source: [`src/audit.ts:163-200`](../src/audit.ts), [`src/audit.ts:133-177`](../src/audit.ts)
 
 ---
 
 ## Redaction Policy
 
-The export service and `protectedEndpointMiddleware` automatically redact sensitive data before storing it in the audit log ([`src/audit/redact.ts`](../src/audit/redact.ts)).
+The export service and `protectedEndpointMiddleware` automatically redact sensitive data before storing it in the audit log ([`src/audit.ts`](../src/audit.ts)).
 
 ### Redacted Headers (fully replaced with `[REDACTED]`)
 
@@ -536,4 +536,4 @@ Configured via environment variables:
 | `AUDIT_STORAGE_BACKEND` | `memory` | `memory` or `sqlite` |
 | `AUDIT_DB_PATH` | `talenttrust-audit.db` | SQLite file path (or `:memory:` in test) |
 
-Source: [`src/audit/repository.ts:19-38`](../src/audit/repository.ts#L19-L38)
+Source: [`src/audit.ts:19-38`](../src/audit.ts)

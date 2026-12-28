@@ -9,7 +9,7 @@ The TalentTrust audit log provides **immutable, tamper-evident recording** of al
 ## Architecture
 
 ```
-src/audit/
+src/audit.ts
 ├── types.ts                       — Core interfaces and type definitions
 ├── repository.ts                  — Repository interface + backend selection
 ├── store.ts                       — In-memory repository implementation
@@ -199,7 +199,7 @@ Security and operational notes:
 
 ## Automatic Audit Logging for Protected Endpoints
 
-`protectedEndpointAuditMiddleware` (in `src/audit/protectedEndpointMiddleware.ts`)
+`protectedEndpointAuditMiddleware` (in `src/audit.ts`)
 automatically emits a structured `AuditEntry` for **every request** that flows
 through an auth-protected router — including authentication failures.
 
@@ -251,17 +251,17 @@ across logs and the audit trail.
 
 ---
 
-## Schema & Validation Invariants (`src/audit/schemas.ts`)
+## Schema & Validation Invariants (`src/validation/schemas.ts`)
 
-The HTTP-facing zod schemas in `src/audit/schemas.ts` are the guard in front of
+The HTTP-facing zod schemas in `src/validation/schemas.ts` are the guard in front of
 the append-only, hash-chained audit log: anything they accept is **permanent**.
 Their invariants are enforced *by construction* (shared sources, not duplicated
-constants) and pinned by `src/audit/schemas.test.ts`.
+constants) and pinned by `tests/audit.test.ts`.
 
 | Invariant | Enforcement |
 | --- | --- |
-| **Enum parity with the domain** | `action` / `severity` are built from `AUDIT_ACTIONS` / `AUDIT_SEVERITIES` in `src/audit/types.ts` — the same lists used by the `AuditAction` / `AuditSeverity` types and the strict write-path validator, so a local copy cannot drift. (This previously rejected `REPUTATION_CORRECTED`, which the domain supports.) |
-| **Shared field rules** | Identifiers, `ipAddress`, `correlationId` and `metadata` are composed from the exported field schemas in `src/audit/inputValidation.ts`, so the declarative API schema and the strict write-path schema cannot disagree. |
+| **Enum parity with the domain** | `action` / `severity` are built from `AUDIT_ACTIONS` / `AUDIT_SEVERITIES` in `src/audit.ts` — the same lists used by the `AuditAction` / `AuditSeverity` types and the strict write-path validator, so a local copy cannot drift. (This previously rejected `REPUTATION_CORRECTED`, which the domain supports.) |
+| **Shared field rules** | Identifiers, `ipAddress`, `correlationId` and `metadata` are composed from the exported field schemas in `src/validation/middleware.ts`, so the declarative API schema and the strict write-path schema cannot disagree. |
 | **Bounded identifiers** | `actor` / `resource` / `resourceId` are 1–128 chars, non-blank and control-character free. |
 | **Valid origin** | `ipAddress` must parse as IPv4/IPv6 and is bounded to 45 chars. |
 | **Safe correlation ID** | `correlationId` is bounded to 128 chars and restricted to `[A-Za-z0-9._:-]` (no CR/LF log forging). |
@@ -271,14 +271,14 @@ constants) and pinned by `src/audit/schemas.test.ts`.
 
 Unknown top-level body fields are **stripped** (not rejected), preserving the
 previous API behaviour. The strict, unknown-field-rejecting variant remains
-`CreateAuditEntrySchema` in `src/audit/inputValidation.ts`.
+`CreateAuditEntrySchema` in `src/validation/middleware.ts`.
 
 ---
 
 ## Redaction Policy
 
 All data written to the audit log passes through the deterministic redaction
-rules defined in `src/audit/redact.ts`. The rules are pure functions — the same
+rules defined in `src/audit.ts`. The rules are pure functions — the same
 input always produces the same output, with no side-effects.
 
 ### HTTP headers
@@ -386,7 +386,7 @@ Numbers, booleans, and `null`/`undefined` pass through unmodified.
 
 ## Failure Recovery (SQLite backend)
 
-Failures in `src/audit/sqliteRepository.ts` are recovered **deterministically**:
+Failures in `src/audit.ts` are recovered **deterministically**:
 the same failure always triggers the same bounded sequence of actions, with no
 random jitter and no unbounded retry loop. The invariants below are documented
 in the module header and enforced by the test suite.
@@ -418,7 +418,7 @@ in the module header and enforced by the test suite.
 ```bash
 npm test                              # run all tests
 npm test -- --coverage                # with coverage report
-npm test -- src/audit                 # just the audit module
+npm test -- src/audit.ts                 # just the audit module
 ```
 
 The audit module's test suite is split across three files so each one pins a
@@ -426,11 +426,11 @@ single layer of the architecture:
 
 | File | Pins | Notes |
 | --- | --- | --- |
-| `src/audit/audit.test.ts` | `AuditStore`, `auditMiddleware`, `auditRouter`, `protectedEndpointAuditMiddleware`, `redact` module | Broad integration + security threat-scenario coverage. |
-| `src/audit/service.test.ts` | `AuditService` contract | Routing of `action`/`actor`/`ipAddress`/`correlationId` to the repository, the redaction responsibility (callers must pre-process via `redactBody()`), write-failure surfacing, and convenience-wrapper severity rules. Uses a pure in-memory mock repository — no SQLite dependency. |
-| `src/audit/sqliteRepository.test.ts` | `SqliteAuditRepository` behaviour | Append → read round-trip with deeply nested metadata, every supported filter (`action`, `severity`, `actor`, `resource`, `resourceId`, `from`/`to`) and combinations thereof, pagination edge cases (`offset > count`, `limit = 0`), incremental `stream()`, transactional write-failure surfacing with no partial rows left behind, two-`:memory:`-DB isolation, and chain-integrity verification over a 100-entry chain. Also pins the deterministic recovery policy: schema self-repair on the same instance, opt-out fail-fast, repair-failure passthrough, non-retry of deterministic errors, bounded retry of transient serialization conflicts (chain stays linear), retry-budget exhaustion, error classification, and non-throwing integrity verification of a corrupt row. All tests run on a fresh in-memory SQLite connection (`':memory:'`) for determinism and DB isolation. |
-| `src/audit/exportService.test.ts` | `AuditExportService`, `neutraliseCsvInjection` | NDJSON round-trip fidelity, RFC 4180 CSV quoting (commas, embedded quotes, newlines), CSV-injection neutralisation for leading `=`/`+`/`-`/`@` formula prefixes, empty-dataset and large-dataset (1 500-row) streaming, `AuditExportResult` contract fields, `cleanup()` removes temp directory, `streamNdjsonExport`/`streamCsvExport` pipe helpers. All tests use a fresh in-memory `AuditStore` — no live database dependency. |
-| `src/audit/schemas.test.ts` | Declarative schema invariants | Enum parity with the domain (drift regression, incl. `REPUTATION_CORRECTED`), identifier/IP/correlation boundary rules, the full metadata-integrity matrix (prototype-pollution keys, depth, key/array/string/byte bounds, non-finite numbers, circular references), response-contract tightening (hash format, ISO timestamps, integer counters), and the legacy empty-string query quirk. |
+| `tests/audit.test.ts` | `AuditStore`, `auditMiddleware`, `auditRouter`, `protectedEndpointAuditMiddleware`, `redact` module | Broad integration + security threat-scenario coverage. |
+| `tests/audit.test.ts` | `AuditService` contract | Routing of `action`/`actor`/`ipAddress`/`correlationId` to the repository, the redaction responsibility (callers must pre-process via `redactBody()`), write-failure surfacing, and convenience-wrapper severity rules. Uses a pure in-memory mock repository — no SQLite dependency. |
+| `tests/audit.test.ts` | `SqliteAuditRepository` behaviour | Append → read round-trip with deeply nested metadata, every supported filter (`action`, `severity`, `actor`, `resource`, `resourceId`, `from`/`to`) and combinations thereof, pagination edge cases (`offset > count`, `limit = 0`), incremental `stream()`, transactional write-failure surfacing with no partial rows left behind, two-`:memory:`-DB isolation, and chain-integrity verification over a 100-entry chain. Also pins the deterministic recovery policy: schema self-repair on the same instance, opt-out fail-fast, repair-failure passthrough, non-retry of deterministic errors, bounded retry of transient serialization conflicts (chain stays linear), retry-budget exhaustion, error classification, and non-throwing integrity verification of a corrupt row. All tests run on a fresh in-memory SQLite connection (`':memory:'`) for determinism and DB isolation. |
+| `tests/audit.test.ts` | `AuditExportService`, `neutraliseCsvInjection` | NDJSON round-trip fidelity, RFC 4180 CSV quoting (commas, embedded quotes, newlines), CSV-injection neutralisation for leading `=`/`+`/`-`/`@` formula prefixes, empty-dataset and large-dataset (1 500-row) streaming, `AuditExportResult` contract fields, `cleanup()` removes temp directory, `streamNdjsonExport`/`streamCsvExport` pipe helpers. All tests use a fresh in-memory `AuditStore` — no live database dependency. |
+| `tests/audit.test.ts` | Declarative schema invariants | Enum parity with the domain (drift regression, incl. `REPUTATION_CORRECTED`), identifier/IP/correlation boundary rules, the full metadata-integrity matrix (prototype-pollution keys, depth, key/array/string/byte bounds, non-finite numbers, circular references), response-contract tightening (hash format, ISO timestamps, integer counters), and the legacy empty-string query quirk. |
 
 Coverage targets: ≥ 95% for all audit modules.
 

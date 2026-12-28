@@ -1,10 +1,10 @@
 # Reputation API — Request Examples
 
 Copy-paste `curl` examples for the reputation endpoints, verified against the
-current route/controller/service implementation (`src/routes/reputation.routes.ts`,
-`src/controllers/reputation.controller.ts`, `src/services/reputation.service.ts`)
-and the passing test suite (`src/controllers/reputation.controller.test.ts`,
-`src/services/reputation.service.test.ts`, `src/controllers/reputation.validation.test.ts`).
+current route/controller/service implementation (`src/app.ts`,
+`src/app.ts`, `src/store/reputation.ts`)
+and the passing test suite (`tests/reputation.test.ts`,
+`tests/reputation.test.ts`, `tests/reputation.test.ts`).
 
 For full field-by-field reference, error codes, and the scoring algorithm, see
 [`docs/reputation.md`](./reputation.md). This file focuses on runnable examples only.
@@ -132,12 +132,12 @@ curl -s -X PUT "$BASE_URL/api/v1/reputation/api-user-123" \
 
 > ### ⚠️ Known limitation — ratings are not actually persisted
 >
-> `ReputationController.createRating` (`src/controllers/reputation.controller.ts`)
+> `ReputationController.createRating` (`src/app.ts`)
 > calls `(ReputationService as any).updateProfile(id, payload)` if that method
 > exists, otherwise falls back to `ReputationService.getProfile(id)`. **No
 > `updateProfile` method exists anywhere on `ReputationService`** — only
 > `createRating` and `getProfile` are defined
-> (`src/services/reputation.service.ts`). The ternary in the controller
+> (`src/store/reputation.ts`). The ternary in the controller
 > therefore *always* takes the fallback branch.
 >
 > **In practice today: a `PUT` request with a fully valid payload passes every
@@ -148,11 +148,11 @@ curl -s -X PUT "$BASE_URL/api/v1/reputation/api-user-123" \
 > prevention, duplicate prevention, contract-participation check, audit
 > logging) are ever exercised via this HTTP path.
 >
-> This is confirmed by `src/controllers/reputation.controller.test.ts`, whose
+> This is confirmed by `tests/reputation.test.ts`, whose
 > `createRating` success/error-path tests all mock
 > `ReputationService.getProfile` (not `createRating`) — the mock the real
 > code path actually calls. The full `ReputationService.createRating` logic
-> is unit-tested directly in `src/services/reputation.service.test.ts`, but
+> is unit-tested directly in `tests/reputation.test.ts`, but
 > is not reachable through this route.
 >
 > The examples above document the endpoint's **actual current behavior**

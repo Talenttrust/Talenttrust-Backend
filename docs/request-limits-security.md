@@ -56,7 +56,7 @@ When the next body-parsing middleware tries to consume the destroyed stream, it 
 
 ## 3. Configuration & Startup Validation
 
-All request limits are configurable via environment variables and validated at startup using a Zod schema in `src/config/env.schema.ts`. If an environment variable is invalid, the application fails to start.
+All request limits are configurable via environment variables and validated at startup using a Zod schema in `src/config.ts`. If an environment variable is invalid, the application fails to start.
 
 ### Environment Variables
 | Variable Name | Description | Default | Validation |
@@ -71,7 +71,7 @@ All request limits are configurable via environment variables and validated at s
 
 ## 4. Safe Error Responses
 
-TalentTrust adheres to a strict safe error message policy (defined in `src/errors/safeErrors.ts`). Under this policy:
+TalentTrust adheres to a strict safe error message policy (defined in `src/errors.ts`). Under this policy:
 - No user-supplied content is reflected in error messages.
 - The machine-readable code returned is `payload_too_large` or `unsupported_media_type`.
 - The human-readable messages returned are static strings:

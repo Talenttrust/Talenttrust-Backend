@@ -38,7 +38,7 @@ common failure modes, alert symptom triage, and recovery procedures.
            │
            ▼
   ┌────────────────────────────────────────────────────────┐
-  │  src/routes/contracts.routes.ts                        │
+  │  src/routes/contracts.ts                        │
   │  Mounted at /api/v1/contracts (src/app.ts)             │
   │  requireAuth → requirePermission → validate → handler  │
   └────────────────────────┬───────────────────────────────┘
@@ -58,15 +58,15 @@ common failure modes, alert symptom triage, and recovery procedures.
 
 | Module | Path | Role |
 |--------|------|------|
-| Routes | `src/routes/contracts.routes.ts` | Mounts contract + bounds endpoints; wires auth and validation |
-| Controller | `src/controllers/contracts.controller.ts` | Maps transport DTOs; translates `ContractBoundsError` → HTTP 422 |
-| Service | `src/services/contracts.service.ts` | Business rules: bounds validation, budget overrun check (create), OCC updates |
-| Bounds policy | `src/contracts/bounds.ts` | Hard-coded caps: milestone count and stroop amount |
-| Create/update DTOs | `src/modules/contracts/dto/contract.dto.ts` | Zod schemas for milestone field shape |
-| Boundary mappers | `src/modules/contracts/dto/contracts-boundary.dto.ts` | Request ↔ service DTO mapping (copies milestones) |
-| Update middleware | `src/modules/contracts/validation.middleware.ts` | OCC `version` pre-check + schema parse for PATCH |
-| Idempotency | `src/middleware/contractIdempotency.ts` | Required `Idempotency-Key` on create |
-| Repository | `src/repositories/contractRepository.ts` | Persists contract rows (no milestone column) |
+| Routes | `src/routes/contracts.ts` | Mounts contract + bounds endpoints; wires auth and validation |
+| Controller | `src/routes/contracts.ts` | Maps transport DTOs; translates `ContractBoundsError` → HTTP 422 |
+| Service | `src/store/contracts.ts` | Business rules: bounds validation, budget overrun check (create), OCC updates |
+| Bounds policy | `src/validation/schemas.ts` | Hard-coded caps: milestone count and stroop amount |
+| Create/update DTOs | `src/validation/schemas.ts` | Zod schemas for milestone field shape |
+| Boundary mappers | `src/validation/schemas.ts` | Request ↔ service DTO mapping (copies milestones) |
+| Update middleware | `src/validation/middleware.ts` | OCC `version` pre-check + schema parse for PATCH |
+| Idempotency | `src/idempotency.ts` | Required `Idempotency-Key` on create |
+| Repository | `src/store/contracts.ts` | Persists contract rows (no milestone column) |
 | App mount | `src/app.ts` | `app.use('/api/v1/contracts', contractsModuleRouter)` |
 
 ### 1.2 Request flow (create with milestones)
@@ -107,7 +107,7 @@ PATCH /api/v1/contracts/:id
 
 ### 2.1 Policy bounds (code constants — not env-tunable)
 
-Defined in `src/contracts/bounds.ts`. There is **no runtime toggle**; changing
+Defined in `src/validation/schemas.ts`. There is **no runtime toggle**; changing
 limits requires a code review and deploy.
 
 | Constant | Value | Description |
@@ -128,7 +128,7 @@ Exposed via `GET /api/v1/contracts/bounds` (`ContractsController.getBounds` retu
 
 ### 2.2 Milestone field constraints (Zod)
 
-From `src/modules/contracts/dto/contract.dto.ts`:
+From `src/validation/schemas.ts`:
 
 | Field | Create | Update | Constraints |
 |-------|--------|--------|-------------|
@@ -159,7 +159,7 @@ Invalid auth/config surfaces as process startup failure or 401s on all contract 
 ## 3. API Endpoints
 
 All routes require a valid JWT (`requireAuth`) and the listed RBAC permission.
-Mounted under `/api/v1/contracts` (`src/routes/contracts.routes.ts`).
+Mounted under `/api/v1/contracts` (`src/routes/contracts.ts`).
 
 | Method | Path | Permission | Milestone relevance |
 |--------|------|------------|---------------------|
@@ -171,7 +171,7 @@ Mounted under `/api/v1/contracts` (`src/routes/contracts.routes.ts`).
 | `GET` | `/stats` | `contracts:list` | Aggregate stats (budget totals, not milestone-specific) |
 | `DELETE` | `/:id` | `contracts:delete` (admin) | Deletes contract row |
 
-Create additionally requires `Idempotency-Key` (`src/middleware/contractIdempotency.ts`).
+Create additionally requires `Idempotency-Key` (`src/idempotency.ts`).
 
 Detailed request/response examples: [docs/milestones.md](./milestones.md).
 
@@ -300,8 +300,8 @@ curl -sS -X POST http://localhost:3001/api/v1/contracts \
 ```
 
 Integration coverage for these behaviours lives in
-`src/controllers/milestones.integration.test.ts` and
-`src/services/contracts.service.test.ts` / `src/contracts/bounds.test.ts`.
+`tests/app.test.ts` and
+`tests/app.test.ts` / `tests/validation.test.ts`.
 
 ---
 
@@ -314,7 +314,7 @@ Integration coverage for these behaviours lives in
 3. If count > 20 → ask the client to shrink the array.
 4. If absolute stroop cap → reduce amounts.
 5. If create-time budget overrun → align `budget` and milestone sums.
-6. If the product needs higher caps → open a change against `src/contracts/bounds.ts`
+6. If the product needs higher caps → open a change against `src/validation/schemas.ts`
    (not an env change) and redeploy.
 
 ### Procedure 2: Diagnose missing milestones after a “successful” write
@@ -368,10 +368,10 @@ Documented accurately against the current source (verify before changing ops ass
 3. **Create vs update asymmetry.** Budget overrun (`sum(amounts) ≤ budget`) is enforced
    on create only. Update re-runs `validateContractBounds` (count + absolute cap) when
    `budget` or `milestones` are present, using `budget ?? 0` if budget is omitted.
-4. **Hard-coded caps.** Limits live in `src/contracts/bounds.ts` with no env override
+4. **Hard-coded caps.** Limits live in `src/validation/schemas.ts` with no env override
    (intentional — avoids misconfiguration risk per source comments).
 5. **Related notification enum only.** `KeyEscrowEvent.MILESTONE_APPROVED` exists in
-   `src/types/notification.types.ts` for notification plumbing; it is not wired as a
+   `src/webhooks.ts` for notification plumbing; it is not wired as a
    milestones CRUD path in this backend module.
 
 ---
@@ -391,10 +391,10 @@ Documented accurately against the current source (verify before changing ops ass
 
 | Topic | Source of truth |
 |-------|-----------------|
-| Caps | `src/contracts/bounds.ts` |
-| Create/update business rules | `src/services/contracts.service.ts` |
-| HTTP 422 mapping | `src/controllers/contracts.controller.ts` |
-| Routes / auth | `src/routes/contracts.routes.ts` |
-| Zod shapes | `src/modules/contracts/dto/contract.dto.ts` |
-| Persistence | `src/repositories/contractRepository.ts` |
-| Integration tests | `src/controllers/milestones.integration.test.ts` |
+| Caps | `src/validation/schemas.ts` |
+| Create/update business rules | `src/store/contracts.ts` |
+| HTTP 422 mapping | `src/routes/contracts.ts` |
+| Routes / auth | `src/routes/contracts.ts` |
+| Zod shapes | `src/validation/schemas.ts` |
+| Persistence | `src/store/contracts.ts` |
+| Integration tests | `tests/app.test.ts` |

@@ -44,7 +44,7 @@ When the same deduplication key is received again:
 
 Hash comparison uses `crypto.timingSafeEqual`. Conflict logs include only the
 deduplication key and hash metadata; payload bodies are replaced by the redaction
-marker from `src/events/redact.ts`, and secret-like fields are redacted before
+marker from `src/events.ts`, and secret-like fields are redacted before
 logging.
 
 ### Time-To-Live (TTL) Eviction and Re-ingestion
@@ -193,7 +193,7 @@ conflicts.
 
 ### Unit Tests
 
-Unit tests for `EventIngestionService` live in `src/events/eventIngestionService.test.ts`. They cover the full ingestion pipeline using mocked dependencies to keep tests deterministic and fast.
+Unit tests for `EventIngestionService` live in `tests/indexer.test.ts`. They cover the full ingestion pipeline using mocked dependencies to keep tests deterministic and fast.
 
 #### Test Scenarios
 

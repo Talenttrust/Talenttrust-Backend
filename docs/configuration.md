@@ -110,7 +110,7 @@ STORE_SNAPSHOT_INTERVAL_MS=30000
 The `http_request_duration_seconds` Prometheus histogram uses configurable
 bucket boundaries to record HTTP request latency. By default the boundaries
 are chosen to cover the SLO thresholds defined in
-`src/operations/service-objectives.ts`.
+`src/config.ts`.
 
 ### Environment variable
 

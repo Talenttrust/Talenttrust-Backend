@@ -155,7 +155,7 @@ npm audit fix --force
 npm test
 
 # Run specific test file
-npm test -- src/config/environment.test.ts
+npm test -- tests/config.test.ts
 ```
 
 ### Build Failing

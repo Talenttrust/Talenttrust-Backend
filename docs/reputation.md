@@ -44,12 +44,12 @@ Source files:
 
 | Layer | File |
 |-------|------|
-| Routes | `src/routes/reputation.routes.ts` |
-| Controller | `src/controllers/reputation.controller.ts` |
-| Service | `src/services/reputation.service.ts` |
-| Repository | `src/repositories/reputationRepository.ts` |
-| DTO / validation | `src/modules/reputation/dto/reputation.dto.ts` |
-| Types | `src/types/reputation.ts` |
+| Routes | `src/app.ts` |
+| Controller | `src/app.ts` |
+| Service | `src/store/reputation.ts` |
+| Repository | `src/store/reputation.ts` |
+| DTO / validation | `src/validation/schemas.ts` |
+| Types | `src/store/types.ts` |
 
 ---
 
@@ -87,7 +87,7 @@ Demo tokens for local testing:
 
 Role-based access control is enforced by the `requirePermission` middleware
 after authentication.  The permission matrix for the `reviews` resource
-(`src/lib/authorization.ts`) is:
+(`src/auth/scopes.ts`) is:
 
 | Role | `reviews.read` | `reviews.create` |
 |------|:-:|:-:|
@@ -269,7 +269,7 @@ authenticated contract participant (either `client` or `freelancer` — or
 
 `Content-Type: application/json`
 
-Schema source: `src/modules/reputation/dto/reputation.dto.ts`
+Schema source: `src/validation/schemas.ts`
 
 | Field | Type | Required | Constraints | Description |
 |-------|------|:--------:|-------------|-------------|
@@ -479,7 +479,7 @@ content policy (e.g., spam detection).
 
 Returned in the `data` field of all successful responses.
 
-Source: `src/types/reputation.ts`
+Source: `src/store/types.ts`
 
 ```typescript
 interface ReputationProfile {
@@ -509,7 +509,7 @@ interface ReputationProfile {
 
 ### Review
 
-Source: `src/types/reputation.ts`
+Source: `src/store/types.ts`
 
 ```typescript
 interface Review {
@@ -533,7 +533,7 @@ interface Review {
 
 The shape accepted by `PUT /api/v1/reputation/:id`.
 
-Source: `src/modules/reputation/dto/reputation.dto.ts`
+Source: `src/validation/schemas.ts`
 
 ```typescript
 const updateReputationSchema = z.object({

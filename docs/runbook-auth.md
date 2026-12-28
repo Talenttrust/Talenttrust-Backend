@@ -7,7 +7,7 @@ failure modes, alert symptom triage, and step-by-step recovery procedures.
 > **Audience:** Operators, DevOps, SRE, on-call engineers.
 >
 > **Related docs:**
-> - [AUTH.md](../AUTH.md) — architecture, token lifecycle, RTR semantics
+> - [AUTH.md](./auth-flow.md) — architecture, token lifecycle, RTR semantics
 > - [docs/api-keys.md](./api-keys.md) — API key management, scopes, rotation
 > - [docs/configuration.md](./configuration.md) — retry-policy env-var overrides
 > - [docs/deploy.md](./deploy.md) — blue/green deploy & admin-auth notes
@@ -50,11 +50,11 @@ authentication mechanisms and a shared RBAC authorization layer.
 
 | Mechanism | Source module | Header | Use case |
 |-----------|--------------|--------|----------|
-| JWT (HS256) | `src/middleware/authorization.ts` | `Authorization: Bearer <jwt>` | User sessions, frontend access |
-| API Key | `src/auth/apiKeyMiddleware.ts` | `X-API-Key: <key>` | Service-to-service, internal automation |
-| Legacy Bearer | `src/auth/authenticate.ts` | `Authorization: Bearer <base64>` | Demo/test only |
+| JWT (HS256) | `src/auth/middleware.ts` | `Authorization: Bearer <jwt>` | User sessions, frontend access |
+| API Key | `src/auth/scopedApiKeyMiddleware.ts` | `X-API-Key: <key>` | Service-to-service, internal automation |
+| Legacy Bearer | `src/auth/middleware.ts` | `Authorization: Bearer <base64>` | Demo/test only |
 
-> **Accepted input** (`src/auth/apiKeyMiddleware.ts`):
+> **Accepted input** (`src/auth/scopedApiKeyMiddleware.ts`):
 >
 > | Boundary | Rule |
 > |----------|------|
@@ -72,7 +72,7 @@ authentication mechanisms and a shared RBAC authorization layer.
 > `Invalid API key`, or `Internal server error`. The client learns *that* the
 > credential was refused; the operator learns *why* from the log.
 >
-> `src/middleware/adminAuthGuard.ts` calls `validateApiKey` directly and does
+> `src/auth/scopedApiKeyMiddleware.ts` calls `validateApiKey` directly and does
 > **not** go through this module, so it does not get these boundaries. Treat
 > the two paths separately when triaging.
 
@@ -80,22 +80,22 @@ authentication mechanisms and a shared RBAC authorization layer.
 
 | Middleware | Module | Purpose |
 |-----------|--------|---------|
-| `requireAuth` | `src/middleware/authorization.ts` | Validates JWT; attaches `req.user` |
-| `requireRole(...roles)` | `src/middleware/authorization.ts` | Coarse-grained role gate |
-| `requirePermission(resource, action, getOwner?)` | `src/middleware/authorization.ts` | Fine-grained RBAC + ownership check |
-| `adminAuthGuard` | `src/middleware/adminAuthGuard.ts` | Admin routes: JWT **or** API key with admin scope |
-| `authenticateMiddleware` | `src/auth/authenticate.ts` | Legacy base64 token validation |
-| `authenticateApiKey` | `src/auth/apiKeyMiddleware.ts` | API key validation; attaches `req.apiKey` |
-| `requireApiKeyScope(resource, action)` | `src/auth/apiKeyMiddleware.ts` | API key scope enforcement |
-| `authenticateEither` | `src/auth/apiKeyMiddleware.ts` | JWT-first fallback to API key |
+| `requireAuth` | `src/auth/middleware.ts` | Validates JWT; attaches `req.user` |
+| `requireRole(...roles)` | `src/auth/middleware.ts` | Coarse-grained role gate |
+| `requirePermission(resource, action, getOwner?)` | `src/auth/middleware.ts` | Fine-grained RBAC + ownership check |
+| `adminAuthGuard` | `src/auth/scopedApiKeyMiddleware.ts` | Admin routes: JWT **or** API key with admin scope |
+| `authenticateMiddleware` | `src/auth/middleware.ts` | Legacy base64 token validation |
+| `authenticateApiKey` | `src/auth/scopedApiKeyMiddleware.ts` | API key validation; attaches `req.apiKey` |
+| `requireApiKeyScope(resource, action)` | `src/auth/scopedApiKeyMiddleware.ts` | API key scope enforcement |
+| `authenticateEither` | `src/auth/scopedApiKeyMiddleware.ts` | JWT-first fallback to API key |
 
 ### 1.2 Authorization model
 
 Roles: **admin**, **auditor**, **client**, **freelancer**, **guest**.
 
 > **⚠️ Important role discrepancy:** The `guest` role exists only in the legacy
-> `src/auth/roles.ts` matrix (`VALID_ROLES`). The production authorization layer
-> (`src/lib/authorization.ts` → `ALL_ROLES`) only recognizes `admin`, `auditor`,
+> `src/auth/scopes.ts` matrix (`VALID_ROLES`). The production authorization layer
+> (`src/auth/scopes.ts` → `ALL_ROLES`) only recognizes `admin`, `auditor`,
 > `client`, and `freelancer`. A JWT carrying `"role": "guest"` will be rejected
 > with 401 by `requireAuth` (`isValidRole` returns false). The `guest` role
 > only works with the legacy `/ auth/authenticate.ts` path.
@@ -105,19 +105,19 @@ Resources: `users`, `jobs`, `proposals`, `contracts`, `payments`, `reviews`,
 
 Actions: `create`, `read`, `update`, `delete`, `list`.
 
-The authoritative RBAC matrix lives in `src/lib/authorization.ts`
+The authoritative RBAC matrix lives in `src/auth/scopes.ts`
 (`PERMISSION_MATRIX`). It is **deny-by-default** — any (resource, action, role)
 triplet not in the matrix is denied and logged as a `warn` record. A separate
-legacy matrix exists at `src/auth/roles.ts` (`ACCESS_CONTROL_MATRIX`) used by
+legacy matrix exists at `src/auth/scopes.ts` (`ACCESS_CONTROL_MATRIX`) used by
 the `src/auth/middleware.ts` → `requirePermission` path.
 
 Use the following table to determine which matrix governs a given route:
 
 | Middleware import | Matrix used | File |
 |---|---|---|
-| `import { requirePermission } from '../auth/middleware'` | Legacy `ACCESS_CONTROL_MATRIX` | `src/auth/roles.ts` |
-| `import { requirePermission } from '../middleware/authorization'` | Production `PERMISSION_MATRIX` | `src/lib/authorization.ts` |
-| `import { requireAuth } from '../middleware/authorization'` | Production `isAuthorized` | `src/lib/authorization.ts` |
+| `import { requirePermission } from '../auth/middleware'` | Legacy `ACCESS_CONTROL_MATRIX` | `src/auth/scopes.ts` |
+| `import { requirePermission } from '../middleware/authorization'` | Production `PERMISSION_MATRIX` | `src/auth/scopes.ts` |
+| `import { requireAuth } from '../middleware/authorization'` | Production `isAuthorized` | `src/auth/scopes.ts` |
 
 ### 1.3 Token types and lifetimes
 
@@ -137,16 +137,16 @@ Use the following table to determine which matrix governs a given route:
 | Variable | Purpose | Validation |
 |----------|---------|------------|
 | `JWT_SECRET` | HMAC-SHA256 signing/verification key | Min 8 characters; **must** be set for JWT auth to work |
-| `JWT_ALLOWED_ALGORITHMS` | **Hardcoded** to `["HS256"]` in `src/auth/jwtConfig.ts` | Do not override — pinned at build time |
+| `JWT_ALLOWED_ALGORITHMS` | **Hardcoded** to `["HS256"]` in `src/auth/jwt.ts` | Do not override — pinned at build time |
 
 ### 2.2 JWT algorithm pinning
 
-The `JWT_VERIFY_OPTIONS` object in `src/auth/jwtConfig.ts` is **frozen at
+The `JWT_VERIFY_OPTIONS` object in `src/auth/jwt.ts` is **frozen at
 runtime** and restricts all `jwt.verify()` calls to `HS256` only. This is
 binding on:
 
-- `requireAuth` (`src/middleware/authorization.ts`)
-- `adminAuthGuard` (`src/middleware/adminAuthGuard.ts`)
+- `requireAuth` (`src/auth/middleware.ts`)
+- `adminAuthGuard` (`src/auth/scopedApiKeyMiddleware.ts`)
 
 > **⚠️ Critical:** If `JWT_SECRET` is empty or not set, all JWT verification
 > will fail with `401`. The fallback `getJwtSecret()` returns `""` when the env
@@ -157,9 +157,9 @@ binding on:
 The access-token TTL is **15 minutes** (embedded in the JWT `exp` claim at
 issuance). The refresh-token TTL is **7 days**. There are no additional
 env-var overrides for session timeout — changes require a code update to
-`src/services/auth.service.ts`.
+`src/auth/jwt.ts`.
 
-> **Note:** `src/sessionTimeout.ts` is a client-side session timeout controller
+> **Note:** `src/auth/jwt.ts` is a client-side session timeout controller
 > (for browser-based frontends). It schedules warning modals and auto-logout
 > based on token expiry. It is not a server-side mechanism and does not affect
 > the middleware auth path.
@@ -198,7 +198,7 @@ fail closed on malformed data.
 
 #### 3.1.1 `auth_api_key_rejected` reason codes
 
-Emitted by `src/auth/apiKeyMiddleware.ts` for every refused credential. The
+Emitted by `src/auth/scopedApiKeyMiddleware.ts` for every refused credential. The
 credential itself is never logged.
 
 | Reason | Level | Meaning |
@@ -400,7 +400,7 @@ route they previously accessed.
 **Root causes:**
 
 1. **New resource or action not in the matrix.**
-   - Adding a new `Resource` or `Action` to `src/lib/types.ts` without updating
+   - Adding a new `Resource` or `Action` to `src/store/types.ts` without updating
      `PERMISSION_MATRIX` causes a TypeScript compile error — but if the build
      was bypassed or the check was weakened, the runtime fallback is
      deny-by-default with a `warn` log.
@@ -411,11 +411,11 @@ route they previously accessed.
      → 403. If the resolver throws → 500.
 
 3. **Dual-matrix inconsistency.**
-   - The legacy matrix in `src/auth/roles.ts` and the production matrix in
-     `src/lib/authorization.ts` are **separate**. Routes using the legacy
+   - The legacy matrix in `src/auth/scopes.ts` and the production matrix in
+     `src/auth/scopes.ts` are **separate**. Routes using the legacy
      `requirePermission` (from `src/auth/middleware.ts`) may grant different
      access than routes using the production `requirePermission` (from
-     `src/middleware/authorization.ts`). Check which middleware the route uses.
+     `src/auth/middleware.ts`). Check which middleware the route uses.
 
 **Recovery:**
 ```bash
@@ -423,8 +423,8 @@ route they previously accessed.
 grep -r "<route-path>" src/routes/
 
 # 2. Review the relevant matrix cell
-# Production: src/lib/authorization.ts → PERMISSION_MATRIX
-# Legacy:     src/auth/roles.ts → ACCESS_CONTROL_MATRIX
+# Production: src/auth/scopes.ts → PERMISSION_MATRIX
+# Legacy:     src/auth/scopes.ts → ACCESS_CONTROL_MATRIX
 
 # 3. Emit a test query against the matrix
 node -e "
@@ -591,8 +591,8 @@ sqlite3 talenttrust.db "SELECT id, name, scope, created_at, last_used_at FROM ap
    ```
 
 2. **Edit the matrix:**
-   - Production: `src/lib/authorization.ts` → `PERMISSION_MATRIX`
-   - Legacy: `src/auth/roles.ts` → `ACCESS_CONTROL_MATRIX`
+   - Production: `src/auth/scopes.ts` → `PERMISSION_MATRIX`
+   - Legacy: `src/auth/scopes.ts` → `ACCESS_CONTROL_MATRIX`
 
 3. **Build and verify:**
    ```bash
@@ -799,7 +799,7 @@ src/middleware/
   authorization.ts      — Production `requireAuth`, `requireRole`, `requirePermission`
   adminAuthGuard.ts     — Combined JWT+API-key admin auth guard
 
-src/lib/
+src/utils/
   authorization.ts      — Production `PERMISSION_MATRIX`, `isAuthorized`, `isValidRole`
   types.ts              — Role, Resource, Action, User, Permission types
   authHelpers.ts        — `extractBearerToken`, `sendUnauthorized`, `sendForbidden`

@@ -5,7 +5,7 @@ The `TransactionPoller` is a specialized background orchestrator designed to tra
 ## Architecture
 
 The Poller uses:
-1. **Durable Persistence**: `src/models/Transaction.ts` wraps an underlying SQLite table (`transactions`) to record polling state.
+1. **Durable Persistence**: `src/tx.ts` wraps an underlying SQLite table (`transactions`) to record polling state.
 2. **Full-Jitter Backoff**: To avoid "thundering herd" or stampede problems when many transactions are pending, `pollWithBackoff` uses a randomized exponential backoff strategy.
 3. **Circuit Breaking**: The poller gives up after `maxRetries` attempts, marking the transaction as `TIMEOUT`.
 

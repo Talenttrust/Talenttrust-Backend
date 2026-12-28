@@ -120,7 +120,7 @@ logger.info('User registration', {
 
 ### HTTP Request Correlation
 
-HTTP requests are correlated using the `requestIdMiddleware` in `src/middleware/requestId.ts`:
+HTTP requests are correlated using the `requestIdMiddleware` in `src/middleware/requestLogger.ts`:
 
 1. **Request ID Generation**:
    - If `X-Request-Id` header is present and valid, it is reused
@@ -137,7 +137,7 @@ HTTP requests are correlated using the `requestIdMiddleware` in `src/middleware/
 
 ### HTTP Access Logging
 
-The `httpLoggerMiddleware` in `src/middleware/httpLogger.ts` emits structured access logs for every HTTP request/response pair:
+The `httpLoggerMiddleware` in `src/middleware/requestLogger.ts` emits structured access logs for every HTTP request/response pair:
 
 ```json
 {
@@ -160,7 +160,7 @@ Background jobs support correlation IDs through the queue system:
 
 1. **Job Payload Structure**:
    - All job payloads include optional `correlationId` and `requestId` fields
-   - See `src/queue/types.ts` for payload definitions
+   - See `src/logger.ts` for payload definitions
 
 2. **Job Enqueue**:
    ```typescript
@@ -221,7 +221,7 @@ try {
 
 ## Testing
 
-Redaction behavior is tested in `src/logger.test.ts`:
+Redaction behavior is tested in `tests/logging.test.ts`:
 
 ```typescript
 describe('Logger – sensitive key redaction', () => {

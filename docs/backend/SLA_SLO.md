@@ -22,7 +22,7 @@ This document outlines the Service Objectives and Alert Thresholds implemented f
 
 ## Usage in Codebase
 
-The definitions are maintained within `src/operations/service-objectives.ts`.
+The definitions are maintained within `src/config.ts`.
 We use NatSpec-style comments to document types, thresholds, and objectives to align with secure systems and standard architectures.
 
 ```typescript
@@ -43,7 +43,7 @@ if (hasBreached) {
 ## Expanding Metrics
 
 To define SLOs for new API routes or operations:
-1. Open `src/operations/service-objectives.ts`
+1. Open `src/config.ts`
 2. Define a new entry inside `DefaultServiceObjectives`.
 3. Define the corresponding alerting limits in `DefaultAlertThresholds`.
 4. Ensure relevant automated tests run cleanly.

@@ -70,7 +70,7 @@ HTTP Request
 
 ### 1. Request Context
 
-**Source:** [`src/middleware/requestContext.ts`](../src/middleware/requestContext.ts)
+**Source:** [`src/middleware/requestLogger.ts`](../src/middleware/requestLogger.ts)
 
 Every inbound request is assigned a `requestId` (from `X-Request-Id` header or generated) and an optional `correlationId` (from `X-Correlation-Id`). These are stored in `AsyncLocalStorage` and automatically included in every log record emitted downstream — no manual parameter passing required.
 
@@ -78,7 +78,7 @@ Every inbound request is assigned a `requestId` (from `X-Request-Id` header or g
 
 ### 2. Idempotency (POST only)
 
-**Source:** [`src/middleware/contractIdempotency.ts`](../src/middleware/contractIdempotency.ts)
+**Source:** [`src/idempotency.ts`](../src/idempotency.ts)
 
 `POST /api/v1/contracts` requires an `Idempotency-Key` header. The middleware:
 
@@ -92,7 +92,7 @@ Every inbound request is assigned a `requestId` (from `X-Request-Id` header or g
 
 ### 3. Route Parameter Validation (PATCH / GET)
 
-**Source:** [`src/routes/contracts.routes.ts`](../src/routes/contracts.routes.ts) — `validateContractId`
+**Source:** [`src/routes/contracts.ts`](../src/routes/contracts.ts) — `validateContractId`
 
 The `:id` param is validated against `contractIdParamSchema` (Zod) before auth runs. This rejects empty strings and IDs exceeding 128 characters with `400 validation_error`, preventing oversized inputs from reaching the DB.
 
@@ -100,7 +100,7 @@ The `:id` param is validated against `contractIdParamSchema` (Zod) before auth r
 
 ### 4. Authentication
 
-**Source:** [`src/middleware/authorization.ts`](../src/middleware/authorization.ts) — `requireAuth`
+**Source:** [`src/auth/middleware.ts`](../src/auth/middleware.ts) — `requireAuth`
 
 Validates the `Authorization: Bearer <token>` header using `jsonwebtoken` with HS256 pinned via `JWT_VERIFY_OPTIONS`. On success, attaches a typed `User` (`id`, `email`, `role`) to `req.user`. Failures return `401 unauthorized`.
 
@@ -114,8 +114,8 @@ Required JWT payload:
 
 ### 5. Authorization
 
-**Source:** [`src/middleware/authorization.ts`](../src/middleware/authorization.ts) — `requirePermission`  
-**Source:** [`src/lib/authorization.ts`](../src/lib/authorization.ts) — `isAuthorized`
+**Source:** [`src/auth/middleware.ts`](../src/auth/middleware.ts) — `requirePermission`  
+**Source:** [`src/auth/scopes.ts`](../src/auth/scopes.ts) — `isAuthorized`
 
 Evaluates the PERMISSION_MATRIX for the `contracts` resource:
 
@@ -132,9 +132,9 @@ For `ownOnly` entries, `getContractOwnerId` performs a DB lookup to resolve the 
 
 ### 6. Schema Validation
 
-**Source (POST):** [`src/middleware/validate.middleware.ts`](../src/middleware/validate.middleware.ts) with `createContractSchema`  
-**Source (PATCH):** [`src/modules/contracts/validation.middleware.ts`](../src/modules/contracts/validation.middleware.ts) with `updateContractSchema`  
-**Source (schemas):** [`src/modules/contracts/dto/contract.dto.ts`](../src/modules/contracts/dto/contract.dto.ts)
+**Source (POST):** [`src/validation/middleware.ts`](../src/validation/middleware.ts) with `createContractSchema`  
+**Source (PATCH):** [`src/validation/middleware.ts`](../src/validation/middleware.ts) with `updateContractSchema`  
+**Source (schemas):** [`src/validation/schemas.ts`](../src/validation/schemas.ts)
 
 Zod validates and strips unknown fields from `req.body`. Milestone-specific constraints enforced here:
 
@@ -152,7 +152,7 @@ Milestone **count** is intentionally not capped at this layer — it is enforced
 
 ### 7. Controller
 
-**Source:** [`src/controllers/contracts.controller.ts`](../src/controllers/contracts.controller.ts)
+**Source:** [`src/routes/contracts.ts`](../src/routes/contracts.ts)
 
 The controller is a thin HTTP adapter. It:
 
@@ -165,7 +165,7 @@ The controller is a thin HTTP adapter. It:
 
 ### 8. Service — Business Rules
 
-**Source:** [`src/services/contracts.service.ts`](../src/services/contracts.service.ts)
+**Source:** [`src/store/contracts.ts`](../src/store/contracts.ts)
 
 Two bounds checks run before any DB write:
 
@@ -188,7 +188,7 @@ For `updateContract`, the service also enforces OCC:
 
 ### 9. Repository — Persistence
 
-**Source:** [`src/repositories/contractRepository.ts`](../src/repositories/contractRepository.ts)
+**Source:** [`src/store/contracts.ts`](../src/store/contracts.ts)
 
 All SQL uses parameterised prepared statements (`better-sqlite3`). The OCC update is a single atomic statement:
 
@@ -238,12 +238,12 @@ All error responses follow the standard envelope:
 
 | File | Role |
 |------|------|
-| [`src/routes/contracts.routes.ts`](../src/routes/contracts.routes.ts) | Route registration, param/query validation, middleware wiring |
-| [`src/middleware/contractIdempotency.ts`](../src/middleware/contractIdempotency.ts) | POST idempotency guard |
-| [`src/middleware/authorization.ts`](../src/middleware/authorization.ts) | `requireAuth` + `requirePermission` |
-| [`src/modules/contracts/dto/contract.dto.ts`](../src/modules/contracts/dto/contract.dto.ts) | Zod schemas for create and update |
-| [`src/modules/contracts/validation.middleware.ts`](../src/modules/contracts/validation.middleware.ts) | PATCH body validation middleware |
-| [`src/controllers/contracts.controller.ts`](../src/controllers/contracts.controller.ts) | HTTP adapter, error mapping |
-| [`src/services/contracts.service.ts`](../src/services/contracts.service.ts) | Business rules, bounds checks, OCC validation |
-| [`src/contracts/bounds.ts`](../src/contracts/bounds.ts) | Policy constants and `validateContractBounds` |
-| [`src/repositories/contractRepository.ts`](../src/repositories/contractRepository.ts) | SQLite persistence, atomic OCC update |
+| [`src/routes/contracts.ts`](../src/routes/contracts.ts) | Route registration, param/query validation, middleware wiring |
+| [`src/idempotency.ts`](../src/idempotency.ts) | POST idempotency guard |
+| [`src/auth/middleware.ts`](../src/auth/middleware.ts) | `requireAuth` + `requirePermission` |
+| [`src/validation/schemas.ts`](../src/validation/schemas.ts) | Zod schemas for create and update |
+| [`src/validation/middleware.ts`](../src/validation/middleware.ts) | PATCH body validation middleware |
+| [`src/routes/contracts.ts`](../src/routes/contracts.ts) | HTTP adapter, error mapping |
+| [`src/store/contracts.ts`](../src/store/contracts.ts) | Business rules, bounds checks, OCC validation |
+| [`src/validation/schemas.ts`](../src/validation/schemas.ts) | Policy constants and `validateContractBounds` |
+| [`src/store/contracts.ts`](../src/store/contracts.ts) | SQLite persistence, atomic OCC update |

@@ -162,17 +162,17 @@ app-wide middlewares registered in `createApp()`:
 
 | Middleware | Source | Purpose |
 |---|---|---|
-| `requestIdMiddleware` | `src/middleware/requestId.ts` | Stamps `X-Request-Id` onto `res.locals.requestId`; used in every error response body |
-| `createRequestLimitsMiddleware()` | `src/middleware/requestLimits.ts` | Enforces `MAX_REQUEST_BODY_SIZE`, optional JSON content-type enforcement, and path exclusions |
+| `requestIdMiddleware` | `src/middleware/requestLogger.ts` | Stamps `X-Request-Id` onto `res.locals.requestId`; used in every error response body |
+| `createRequestLimitsMiddleware()` | `src/app.ts` | Enforces `MAX_REQUEST_BODY_SIZE`, optional JSON content-type enforcement, and path exclusions |
 | `express.json()` | Express built-in | Parses `application/json` bodies; unparseable bodies → `400 SyntaxError` |
-| `httpLoggerMiddleware` | `src/middleware/httpLogger.ts` | Structured request/response log (pino) |
-| `metricsService.trackHttpRequest` | `src/observability/metrics-service.ts` | Increments Prometheus `http_requests_total` counter |
+| `httpLoggerMiddleware` | `src/middleware/requestLogger.ts` | Structured request/response log (pino) |
+| `metricsService.trackHttpRequest` | `src/metrics.ts` | Increments Prometheus `http_requests_total` counter |
 
 ---
 
 ### 3.3 Router Entry & Authentication
 
-**File:** [`src/routes/reputation.routes.ts`](../src/routes/reputation.routes.ts)
+**File:** [`src/app.ts`](../src/app.ts)
 
 The router applies `requireAuth` globally to all routes via:
 
@@ -180,7 +180,7 @@ The router applies `requireAuth` globally to all routes via:
 router.use(requireAuth);
 ```
 
-**`requireAuth`** ([`src/middleware/authorization.ts`](../src/middleware/authorization.ts)):
+**`requireAuth`** ([`src/auth/middleware.ts`](../src/auth/middleware.ts)):
 
 1. Reads the `Authorization` header. Must start with `Bearer `.
 2. Calls `jwt.verify(token, JWT_SECRET, JWT_VERIFY_OPTIONS)`.
@@ -199,8 +199,8 @@ Any failure → `401 Unauthorized`.
 
 ### 3.4 Permission Check
 
-**File:** [`src/middleware/authorization.ts`](../src/middleware/authorization.ts) →
-[`src/lib/authorization.ts`](../src/lib/authorization.ts)
+**File:** [`src/auth/middleware.ts`](../src/auth/middleware.ts) →
+[`src/auth/scopes.ts`](../src/auth/scopes.ts)
 
 Both routes call `requirePermission(resource, action)`:
 
@@ -235,8 +235,8 @@ Any failure → `403 Forbidden`.
 
 ### 3.5 Request Validation (POST / PUT only)
 
-**File:** [`src/modules/reputation/dto/reputation.dto.ts`](../src/modules/reputation/dto/reputation.dto.ts)
-→ [`src/middleware/validate.middleware.ts`](../src/middleware/validate.middleware.ts)
+**File:** [`src/validation/schemas.ts`](../src/validation/schemas.ts)
+→ [`src/validation/middleware.ts`](../src/validation/middleware.ts)
 
 Applied only to the `PUT /:id` route via `validateSchema(updateReputationSchema)`.
 
@@ -268,7 +268,7 @@ HTTP status: `400`.
 
 ### 3.6 Controller
 
-**File:** [`src/controllers/reputation.controller.ts`](../src/controllers/reputation.controller.ts)
+**File:** [`src/app.ts`](../src/app.ts)
 
 #### `getProfile` (GET `/:id`)
 
@@ -315,7 +315,7 @@ Errors from the service are caught by `handleControllerError` and mapped:
 
 ### 3.7 Service — Business Logic & Anti-Abuse Guards
 
-**File:** [`src/services/reputation.service.ts`](../src/services/reputation.service.ts)
+**File:** [`src/store/reputation.ts`](../src/store/reputation.ts)
 
 `ReputationService.createRating(reviewerId, targetId, rating, contextId, comment?)` runs
 five ordered guards before any write:
@@ -392,7 +392,7 @@ is **re-thrown**, intentionally blocking the response with
 
 ### 3.8 Repository — Persistence
 
-**File:** [`src/repositories/reputationRepository.ts`](../src/repositories/reputationRepository.ts)
+**File:** [`src/store/reputation.ts`](../src/store/reputation.ts)
 
 All SQL is executed through `better-sqlite3` prepared statements — no string
 interpolation, no SQL injection surface.
@@ -448,7 +448,7 @@ Returns `true` when count > 0.
 
 ### 3.9 Audit Log
 
-**File:** [`src/audit/service.ts`](../src/audit/service.ts)
+**File:** [`src/audit.ts`](../src/audit.ts)
 
 Every successful `createRating` call produces an immutable audit entry:
 
@@ -532,7 +532,7 @@ HTTP 200 OK
 ## 4. Permission Matrix
 
 The reputation routes use the **`reviews`** resource key in the permission
-matrix (defined in [`src/lib/authorization.ts`](../src/lib/authorization.ts)).
+matrix (defined in [`src/auth/scopes.ts`](../src/auth/scopes.ts)).
 There is no separate `reputation` key.
 
 | Action | admin | auditor | client | freelancer |
@@ -564,7 +564,7 @@ profiles.
 
 ### `ReputationProfile` (response)
 
-Defined in [`src/types/reputation.ts`](../src/types/reputation.ts):
+Defined in [`src/store/types.ts`](../src/store/types.ts):
 
 ```ts
 interface ReputationProfile {
@@ -588,7 +588,7 @@ interface Review {
 
 ### `ReputationEntry` (internal / DB domain)
 
-Defined in [`src/repositories/reputationRepository.ts`](../src/repositories/reputationRepository.ts):
+Defined in [`src/store/reputation.ts`](../src/store/reputation.ts):
 
 ```ts
 interface ReputationEntry {
@@ -632,14 +632,14 @@ interface ReputationEntry {
 | File | Role |
 |---|---|
 | [`src/app.ts`](../src/app.ts) | App factory; calls `ReputationService.initialize(db)`, mounts router at `/api/v1/reputation` |
-| [`src/routes/reputation.routes.ts`](../src/routes/reputation.routes.ts) | Route definitions; applies `requireAuth` globally, `requirePermission` per-route, `validateSchema` on PUT |
-| [`src/middleware/authorization.ts`](../src/middleware/authorization.ts) | `requireAuth` (JWT verification) and `requirePermission` (matrix lookup) implementations |
-| [`src/lib/authorization.ts`](../src/lib/authorization.ts) | `PERMISSION_MATRIX` — the authoritative role → action → allow/deny table |
-| [`src/modules/reputation/dto/reputation.dto.ts`](../src/modules/reputation/dto/reputation.dto.ts) | Zod schema (`updateReputationSchema`) for PUT body validation |
-| [`src/middleware/validate.middleware.ts`](../src/middleware/validate.middleware.ts) | `validateSchema` middleware factory |
-| [`src/controllers/reputation.controller.ts`](../src/controllers/reputation.controller.ts) | HTTP layer; delegates to service; maps service errors to HTTP codes |
-| [`src/services/reputation.service.ts`](../src/services/reputation.service.ts) | Core business logic; anti-abuse guards; `computeWeightedReputationScore`; audit call |
-| [`src/repositories/reputationRepository.ts`](../src/repositories/reputationRepository.ts) | SQLite data access layer; all queries use prepared statements |
-| [`src/types/reputation.ts`](../src/types/reputation.ts) | Public domain types: `ReputationProfile`, `Review`, `UpdateReputationPayload` |
-| [`src/audit/service.ts`](../src/audit/service.ts) | Immutable audit log; `REPUTATION_UPDATED` entries written on every successful rating |
-| [`src/db/migrations.ts`](../src/db/migrations.ts) | Migration v4 — `reputation_entries` table DDL |
+| [`src/app.ts`](../src/app.ts) | Route definitions; applies `requireAuth` globally, `requirePermission` per-route, `validateSchema` on PUT |
+| [`src/auth/middleware.ts`](../src/auth/middleware.ts) | `requireAuth` (JWT verification) and `requirePermission` (matrix lookup) implementations |
+| [`src/auth/scopes.ts`](../src/auth/scopes.ts) | `PERMISSION_MATRIX` — the authoritative role → action → allow/deny table |
+| [`src/validation/schemas.ts`](../src/validation/schemas.ts) | Zod schema (`updateReputationSchema`) for PUT body validation |
+| [`src/validation/middleware.ts`](../src/validation/middleware.ts) | `validateSchema` middleware factory |
+| [`src/app.ts`](../src/app.ts) | HTTP layer; delegates to service; maps service errors to HTTP codes |
+| [`src/store/reputation.ts`](../src/store/reputation.ts) | Core business logic; anti-abuse guards; `computeWeightedReputationScore`; audit call |
+| [`src/store/reputation.ts`](../src/store/reputation.ts) | SQLite data access layer; all queries use prepared statements |
+| [`src/store/types.ts`](../src/store/types.ts) | Public domain types: `ReputationProfile`, `Review`, `UpdateReputationPayload` |
+| [`src/audit.ts`](../src/audit.ts) | Immutable audit log; `REPUTATION_UPDATED` entries written on every successful rating |
+| [`src/persistence.ts`](../src/persistence.ts) | Migration v4 — `reputation_entries` table DDL |

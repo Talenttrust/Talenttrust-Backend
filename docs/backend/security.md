@@ -85,8 +85,8 @@ CORS_ALLOWED_ORIGINS=*  # ERROR: Wildcard not allowed in production
 ## Verification
 
 Security policies are verified via:
-1. **Unit Tests**: `src/config/security.test.ts` verifies configuration objects.
-2. **Integration Tests**: `src/middleware/security.test.ts` verifies that headers are correctly applied to Express responses.
+1. **Unit Tests**: `tests/security.test.ts` verifies configuration objects.
+2. **Integration Tests**: `tests/security.test.ts` verifies that headers are correctly applied to Express responses.
 
 ## SSRF Protection
 
