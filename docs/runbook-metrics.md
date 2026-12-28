@@ -412,11 +412,11 @@ sum(rate(webhook_deliveries_total[5m]))
 
 | Component | File | Role |
 |-----------|------|------|
-| MetricsService | `src/observability/metrics-service.ts` | Metric registration, HTTP tracking, scrape output |
-| Observability config | `src/observability/observability-config.ts` | Env-var parsing |
-| Auth middleware | `src/middleware/metricsAuth.ts` | Bearer token guard for `/metrics` |
-| Health service | `src/observability/health-service.ts` | Health-status evaluation |
-| Webhook metrics | `src/webhookMetrics.ts` | Webhook-specific counters/histograms |
-| DLQ metrics | `src/utils/webhookMetrics.ts` | DLQ operation counters |
-| SLO evaluator | `src/operations/service-objectives.ts` | SLO breach detection |
+| MetricsService | `src/metrics.ts` | Metric registration, HTTP tracking, scrape output |
+| Observability config | `src/config.ts` | Env-var parsing |
+| Auth middleware | `src/app.ts` | Bearer token guard for `/metrics` |
+| Health service | `src/health.ts` | Health-status evaluation |
+| Webhook metrics | `src/metrics.ts` | Webhook-specific counters/histograms |
+| DLQ metrics | `src/metrics.ts` | DLQ operation counters |
+| SLO evaluator | `src/config.ts` | SLO breach detection |
 | App wiring | `src/app.ts` | Middleware registration, MetricsService creation |

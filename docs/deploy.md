@@ -642,7 +642,7 @@ echo "✓ Deployment successful"
 
 ## Promotion / Rollback Lifecycle
 
-The `promoter` module (`src/deployment/promoter.ts`) orchestrates environment
+The `promoter` module (`src/deploy.ts`) orchestrates environment
 promotions (dev → staging → production) with validation, blue-green switching,
 audit logging, and persisted history.
 

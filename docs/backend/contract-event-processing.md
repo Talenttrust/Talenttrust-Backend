@@ -48,7 +48,7 @@ contractId:eventId:sequence
 
 Events from the same contract must be applied in ledger (`sequence`) order
 even when RPC pages or workers deliver them out of order. The ingestion
-funnel runs through a per-contract ordering gate (`src/events/ordering.ts`)
+funnel runs through a per-contract ordering gate (`src/indexer/indexer.ts`)
 when enabled (`EVENT_ORDERING_ENABLED`, default `true`):
 
 - In-order events are applied immediately.

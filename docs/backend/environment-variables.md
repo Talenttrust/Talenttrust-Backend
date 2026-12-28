@@ -12,7 +12,7 @@ cp .env.example .env
 npm run dev
 ```
 
-The application validates all variables at startup via Zod (`src/config/env.schema.ts`). Missing required values cause an immediate exit with a clear error message — no silent misconfigurations.
+The application validates all variables at startup via Zod (`src/config.ts`). Missing required values cause an immediate exit with a clear error message — no silent misconfigurations.
 
 ---
 
@@ -41,7 +41,7 @@ The application validates all variables at startup via Zod (`src/config/env.sche
 
 ## 1. Server & Runtime
 
-Defined in: `src/config/env.schema.ts`, `src/config/environment.ts`
+Defined in: `src/config.ts`, `src/config.ts`
 
 | Variable           | Required | Default                   | Description                                                                                                                                                     |
 | ------------------ | -------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,7 +56,7 @@ Defined in: `src/config/env.schema.ts`, `src/config/environment.ts`
 
 ## 2. Security & Authentication
 
-Defined in: `src/middleware/authorization.ts`, `src/config/secrets.ts`
+Defined in: `src/auth/middleware.ts`, `src/config.ts`
 
 | Variable     | Required             | Default                   | Description                                                                                                                              |
 | ------------ | -------------------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,7 +68,7 @@ Defined in: `src/middleware/authorization.ts`, `src/config/secrets.ts`
 
 ## 3. CORS Configuration
 
-Defined in: `src/config/security.ts`, `src/config/env.schema.ts`
+Defined in: `src/cors.ts`, `src/config.ts`
 
 Two separate CORS variables exist — one used by the security middleware and one by the Zod schema. Both should be set consistently.
 
@@ -86,21 +86,21 @@ Two separate CORS variables exist — one used by the security middleware and on
 
 ## 4. Database
 
-Defined in: `src/config/secrets.ts`, `src/db/database.ts`, `src/audit/repository.ts`
+Defined in: `src/config.ts`, `src/persistence.ts`, `src/audit.ts`
 
 | Variable                | Required | Default                                   | Description                                                                                                                        |
 | ----------------------- | -------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `DATABASE_URL`          | No       | `postgresql://localhost:5432/talenttrust` | PostgreSQL connection string. Required in staging and production.                                                                  |
-| `DB_PATH`               | No       | `talenttrust.db` (cwd)                    | File path for the SQLite database used by the event store (`src/db/database.ts`). Overrides the default path.                      |
+| `DB_PATH`               | No       | `talenttrust.db` (cwd)                    | File path for the SQLite database used by the event store (`src/persistence.ts`). Overrides the default path.                      |
 | `AUDIT_STORAGE_BACKEND` | No       | `memory`                                  | Storage backend for the audit log. Accepted values: `memory`, `sqlite`. Use `sqlite` for persistence.                              |
 | `AUDIT_DB_PATH`         | No       | `talenttrust-audit.db` (cwd)              | File path for the SQLite audit log database. In `test` mode defaults to `:memory:`. Only used when `AUDIT_STORAGE_BACKEND=sqlite`. |
-| `WEBHOOK_DLQ_PATH`      | No       | `data/webhook-dlq.db` (cwd)               | File path for the webhook dead-letter queue SQLite database (`src/queue/webhook-dlq.ts`).                                          |
+| `WEBHOOK_DLQ_PATH`      | No       | `data/webhook-dlq.db` (cwd)               | File path for the webhook dead-letter queue SQLite database (`src/webhooks.ts`).                                          |
 
 ---
 
 ## 5. Redis & Queue
 
-Defined in: `src/queue/config.ts`, `src/health/probes.ts`
+Defined in: `src/config.ts`, `src/health.ts`
 
 | Variable         | Required | Default     | Description                                                                                        |
 | ---------------- | -------- | ----------- | -------------------------------------------------------------------------------------------------- |
@@ -114,16 +114,16 @@ Defined in: `src/queue/config.ts`, `src/health/probes.ts`
 
 ## 6. Stellar / Soroban Blockchain
 
-Defined in: `src/config/env.schema.ts`, `src/sorobanEnv.ts`, `src/rpc/stellarClient.ts`
+Defined in: `src/config.ts`, `src/config.ts`, `src/stellar/client.ts`
 
 | Variable                     | Required | Default                                  | Description                                                                                                                                                                        |
 | ---------------------------- | -------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `STELLAR_HORIZON_URL`        | No       | `https://horizon-testnet.stellar.org`    | Stellar Horizon REST API endpoint. SSRF-protected. Use mainnet URL in production.                                                                                                  |
 | `STELLAR_NETWORK_PASSPHRASE` | No       | `Test SDF Network ; September 2015`      | Network passphrase used for transaction signing. Must match the target network.                                                                                                    |
-| `SOROBAN_RPC_URL`            | No       | `https://soroban-testnet.stellar.org`    | Soroban JSON-RPC endpoint for smart contract interaction. SSRF-protected. Also read by `src/sorobanEnv.ts` with a different futurenet default — set explicitly to avoid ambiguity. |
+| `SOROBAN_RPC_URL`            | No       | `https://soroban-testnet.stellar.org`    | Soroban JSON-RPC endpoint for smart contract interaction. SSRF-protected. Also read by `src/config.ts` with a different futurenet default — set explicitly to avoid ambiguity. |
 | `SOROBAN_CONTRACT_ID`        | No       | _(empty)_                                | Deployed escrow smart contract ID on the Stellar network.                                                                                                                          |
-| `STELLAR_RPC_URL`            | No       | `https://rpc-testnet.stellar.org`        | Alternative Stellar RPC endpoint used by `src/rpc/stellarClient.ts`. SSRF-protected.                                                                                               |
-| `SOROBAN_NETWORK_PASSPHRASE` | No       | `Test SDF Future Network ; October 2022` | Network passphrase used specifically by `src/sorobanEnv.ts`. Set this explicitly if it differs from `STELLAR_NETWORK_PASSPHRASE`.                                                  |
+| `STELLAR_RPC_URL`            | No       | `https://rpc-testnet.stellar.org`        | Alternative Stellar RPC endpoint used by `src/stellar/client.ts`. SSRF-protected.                                                                                               |
+| `SOROBAN_NETWORK_PASSPHRASE` | No       | `Test SDF Future Network ; October 2022` | Network passphrase used specifically by `src/config.ts`. Set this explicitly if it differs from `STELLAR_NETWORK_PASSPHRASE`.                                                  |
 
 > **Production requirement:** All Stellar/Soroban URLs must point to mainnet endpoints when `NODE_ENV=production`. The application automatically selects `stellarNetwork: 'mainnet'` in production but does not auto-switch the URLs — you must set them explicitly.
 
@@ -131,7 +131,7 @@ Defined in: `src/config/env.schema.ts`, `src/sorobanEnv.ts`, `src/rpc/stellarCli
 
 ## 7. Rate Limiting
 
-Defined in: `src/config/rateLimit.ts`
+Defined in: `src/rateLimit.ts`
 
 All rate limit variables are optional. The defaults are tuned for production use.
 
@@ -180,7 +180,7 @@ All rate limit variables are optional. The defaults are tuned for production use
 
 ## 8. Request Limits
 
-Defined in: `src/middleware/requestLimits.ts`
+Defined in: `src/app.ts`
 
 | Variable                       | Default            | Description                                                                        |
 | ------------------------------ | ------------------ | ---------------------------------------------------------------------------------- |
@@ -193,7 +193,7 @@ Defined in: `src/middleware/requestLimits.ts`
 
 ## 9. Circuit Breaker
 
-Defined in: `src/appConfiguration.ts`
+Defined in: `src/config.ts`
 
 | Variable               | Default | Constraints | Description                                                         |
 | ---------------------- | ------- | ----------- | ------------------------------------------------------------------- |
@@ -205,7 +205,7 @@ Defined in: `src/appConfiguration.ts`
 
 ## 10. Blue-Green Deployment / Router
 
-Defined in: `src/router.ts`, `src/config/env.schema.ts`, `src/deploy.ts`
+Defined in: `src/app.ts`, `src/config.ts`, `src/deploy.ts`
 
 | Variable       | Default  | Description                                                                           |
 | -------------- | -------- | ------------------------------------------------------------------------------------- |
@@ -219,7 +219,7 @@ Defined in: `src/router.ts`, `src/config/env.schema.ts`, `src/deploy.ts`
 
 ## 11. Observability & Logging
 
-Defined in: `src/logger.ts`, `src/middleware/metricsAuth.ts`, `src/middleware/httpLogger.ts`, `src/app.ts`
+Defined in: `src/logger.ts`, `src/app.ts`, `src/middleware/requestLogger.ts`, `src/app.ts`
 
 | Variable             | Required | Default                              | Description                                                                                                                                                    |
 | -------------------- | -------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -234,7 +234,7 @@ Defined in: `src/logger.ts`, `src/middleware/metricsAuth.ts`, `src/middleware/ht
 
 ## 12. Audit & Compliance
 
-Defined in: `src/retention/audit.ts`
+Defined in: `src/audit.ts`
 
 | Variable                  | Required             | Default                                  | Description                                                                                                                       |
 | ------------------------- | -------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -245,7 +245,7 @@ Defined in: `src/retention/audit.ts`
 
 ## 13. Chaos Testing
 
-Defined in: `src/appConfiguration.ts`
+Defined in: `src/config.ts`
 
 These variables are for controlled fault injection during load and resilience testing. They should never be set in production.
 
@@ -259,7 +259,7 @@ These variables are for controlled fault injection during load and resilience te
 
 ## 14. Health Checks
 
-Defined in: `src/health/probes.ts`
+Defined in: `src/health.ts`
 
 | Variable            | Default   | Description                                                                                                                                                                                                     |
 | ------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -269,7 +269,7 @@ Defined in: `src/health/probes.ts`
 
 ## 15. Upstream Services
 
-Defined in: `src/appConfiguration.ts`
+Defined in: `src/config.ts`
 
 | Variable                       | Required | Default                             | Description                                                                                                       |
 | ------------------------------ | -------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -282,7 +282,7 @@ Defined in: `src/appConfiguration.ts`
 
 ## 16. Queue Retry Policies
 
-Defined in: `src/queue/retry-manager.ts` (loaded from environment at runtime)
+Defined in: `src/webhooks.ts` (loaded from environment at runtime)
 
 Retry policies can be overridden per job type using the pattern:
 `RETRY_POLICY_{JOB_TYPE}_{FIELD}`
@@ -311,7 +311,7 @@ Invalid values are silently ignored and the default policy is used.
 
 ## 17. Secrets Management Summary
 
-The `SecretsManager` (`src/config/secrets.ts`) provides a central registry for sensitive values. The following secrets are registered at startup via `initializeSecrets()`:
+The `SecretsManager` (`src/config.ts`) provides a central registry for sensitive values. The following secrets are registered at startup via `initializeSecrets()`:
 
 | Secret name    | Source variable | Default (dev only)                        |
 | -------------- | --------------- | ----------------------------------------- |

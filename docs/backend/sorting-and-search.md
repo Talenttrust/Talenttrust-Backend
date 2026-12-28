@@ -10,12 +10,12 @@ The Sorting and Search API provides secure, server-side filtering and ordering f
 
 ## Implementation Details
 
-### Sorting Utility (`src/utils/sorting.ts`)
+### Sorting Utility (`src/store/listing.ts`)
 The `sortItems` function takes an array of items, a sort field, an order, and a list of allowed fields.
 - **Security**: It only allows sorting on fields explicitly defined in `allowedFields`.
 - **Logic**: Handles string and numeric comparisons, with support for ascending and descending orders.
 
-### Search Utility (`src/utils/search.ts`)
+### Search Utility (`src/store/listing.ts`)
 The `searchItems` function filters items based on a keyword query.
 - **Logic**: Performs a case-insensitive `includes` check on specified fields.
 - **Safety**: Gracefully handles non-string values.

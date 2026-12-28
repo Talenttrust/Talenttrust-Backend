@@ -450,8 +450,8 @@ All redaction code paths are covered by tests (95%+ line coverage).
 
 | File | Purpose |
 |---|---|
-| `src/redact.ts` | Core redaction utility (regex patterns, deep traversal) |
-| `src/redact.test.ts` | Comprehensive test suite (95%+ coverage) |
+| `src/logger.ts` | Core redaction utility (regex patterns, deep traversal) |
+| `tests/logging.test.ts` | Comprehensive test suite (95%+ coverage) |
 | `src/logger.ts` | Centralized logger with automatic redaction |
 | `docs/backend/logging-security.md` | This document |
 

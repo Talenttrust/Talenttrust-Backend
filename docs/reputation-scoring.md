@@ -58,7 +58,7 @@ As ratings age, they asymptotically approach zero weight but never fully disappe
 
 ## Configuration
 
-The scoring algorithm is controlled by two environment variables defined in the Zod validation schema (`src/config/env.schema.ts`):
+The scoring algorithm is controlled by two environment variables defined in the Zod validation schema (`src/config.ts`):
 
 ### REPUTATION_DECAY_LAMBDA
 
@@ -211,7 +211,7 @@ export function computeWeightedReputationScore(
 
 ### Location
 
-- **Module:** `src/services/reputation.service.ts`
+- **Module:** `src/store/reputation.ts`
 - **Export:** Named export (module-level function)
 
 ### Integration
@@ -234,7 +234,7 @@ const weightedScore = computeWeightedReputationScore(
 
 ## Testing
 
-The algorithm is covered by 20 comprehensive tests in `src/services/reputation.service.test.ts`:
+The algorithm is covered by 20 comprehensive tests in `tests/reputation.test.ts`:
 
 ### Pure Function Tests
 
@@ -294,7 +294,7 @@ The `REPUTATION_RECOMPUTE` background job recomputes scores for **every subject*
 
 ### Entry point
 
-`src/queue/processors/reputation-recompute-processor.ts` — `processReputationRecompute(payload, repo)`
+`src/services/reputation-scheduler.service.ts` — `processReputationRecompute(payload, repo)`
 
 The function accepts an injected `ReputationRepository` instance so it can be tested without a live database.
 

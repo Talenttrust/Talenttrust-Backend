@@ -30,14 +30,14 @@ modes, alert symptom triage, and step-by-step recovery procedures.
                      │  authenticateApiKey /          │
                      │  authenticateEither /          │
                      │  adminAuthGuard                │
-                     │  (src/auth/apiKeyMiddleware.ts,│
+                     │  (src/auth/scopedApiKeyMiddleware.ts,│
                      │   src/middleware/               │
                      │   adminAuthGuard.ts)           │
                      └───────────────┬───────────────┘
                                      │
                      ┌───────────────▼───────────────┐
                      │  validateApiKey()              │
-                     │  (src/auth/apiKeys.ts)         │
+                     │  (src/auth/apiKeysConfig.ts)         │
                      │  1. SHA-256 selector lookup     │
                      │  2. PBKDF2 verify (salted)      │
                      │  3. legacy O(n) fallback        │
@@ -61,18 +61,18 @@ POST/GET /api/v1/api-keys, GET/POST/DELETE /api/v1/api-keys/:id
                                      │
                      ┌───────────────▼───────────────┐
                      │  authenticateMiddleware        │
-                     │  (src/auth/authenticate.ts)     │
+                     │  (src/auth/middleware.ts)     │
                      └───────────────┬───────────────┘
                                      │
                      ┌───────────────▼───────────────┐
                      │  requirePermission('api-keys',  │
                      │    create|read|update|delete)  │
-                     │  (src/auth/roles.ts matrix)     │
+                     │  (src/auth/scopes.ts matrix)     │
                      └───────────────┬───────────────┘
                                      │
                      ┌───────────────▼───────────────┐
                      │  apiKeyController               │
-                     │  (src/controllers/               │
+                     │  (src/routes/               │
                      │   apiKeyController.ts)          │
                      │  + per-key ownership check      │
                      │    (created_by === caller)       │
@@ -80,7 +80,7 @@ POST/GET /api/v1/api-keys, GET/POST/DELETE /api/v1/api-keys/:id
                                      │
                      ┌───────────────▼───────────────┐
                      │  DatabaseService                │
-                     │  (src/database/index.ts)        │
+                     │  (src/persistence.ts)        │
                      │  api_keys table                 │
                      └───────────────────────────────┘
 ```
@@ -89,15 +89,15 @@ POST/GET /api/v1/api-keys, GET/POST/DELETE /api/v1/api-keys/:id
 
 | Module | Responsibility |
 |--------|-----------------|
-| `src/auth/apiKeys.ts` | Key generation, PBKDF2 hashing, `key_selector` computation, `createApiKey`, `validateApiKey`, `rotateApiKey`, `deactivateApiKey` |
-| `src/auth/apiKeyMiddleware.ts` | `authenticateApiKey` (401 on missing/invalid key), `requireApiKeyScope` (403 on insufficient scope), `authenticateEither` (JWT-first, API-key fallback) |
-| `src/middleware/adminAuthGuard.ts` | Admin-surface guard: JWT with `admin`/`superadmin` role **or** API key with an admin scope (`deploy:*`, `*`, `jobs:admin`, `jobs:*`) |
-| `src/controllers/apiKeyController.ts` | HTTP handlers for create/list/get/rotate/deactivate; scope-format validation; ownership enforcement |
-| `src/routes/apiKeys.routes.ts` | Route wiring: `authenticateMiddleware` + `requirePermission('api-keys', ...)` per endpoint |
-| `src/database/index.ts` | `DatabaseService` persistence: `createApiKey`, `getApiKeyById`, `getApiKeyBySelector`, `listApiKeysPage`, `updateApiKey`, `rotateApiKey`, `deactivateApiKey`, `backfillKeySelectors` |
-| `src/database/schema.ts` | `ApiKey` interface (the `api_keys` table shape) |
-| `src/auth/roles.ts` | Legacy RBAC matrix (`ACCESS_CONTROL_MATRIX`); every role except `auditor`/`guest` has full CRUD on the `api-keys` resource — ownership narrows this further, see §1.3 |
-| `src/utils/redact.ts` | `x-api-key` is in `SENSITIVE_HEADER_NAMES` — always redacted in structured logs |
+| `src/auth/apiKeysConfig.ts` | Key generation, PBKDF2 hashing, `key_selector` computation, `createApiKey`, `validateApiKey`, `rotateApiKey`, `deactivateApiKey` |
+| `src/auth/scopedApiKeyMiddleware.ts` | `authenticateApiKey` (401 on missing/invalid key), `requireApiKeyScope` (403 on insufficient scope), `authenticateEither` (JWT-first, API-key fallback) |
+| `src/auth/scopedApiKeyMiddleware.ts` | Admin-surface guard: JWT with `admin`/`superadmin` role **or** API key with an admin scope (`deploy:*`, `*`, `jobs:admin`, `jobs:*`) |
+| `src/auth/apiKeysConfig.ts` | HTTP handlers for create/list/get/rotate/deactivate; scope-format validation; ownership enforcement |
+| `src/app.ts` | Route wiring: `authenticateMiddleware` + `requirePermission('api-keys', ...)` per endpoint |
+| `src/persistence.ts` | `DatabaseService` persistence: `createApiKey`, `getApiKeyById`, `getApiKeyBySelector`, `listApiKeysPage`, `updateApiKey`, `rotateApiKey`, `deactivateApiKey`, `backfillKeySelectors` |
+| `src/store/types.ts` | `ApiKey` interface (the `api_keys` table shape) |
+| `src/auth/scopes.ts` | Legacy RBAC matrix (`ACCESS_CONTROL_MATRIX`); every role except `auditor`/`guest` has full CRUD on the `api-keys` resource — ownership narrows this further, see §1.3 |
+| `src/logger.ts` | `x-api-key` is in `SENSITIVE_HEADER_NAMES` — always redacted in structured logs |
 
 ### 1.3 Mounting and route registration
 
@@ -149,11 +149,11 @@ that touches API keys:
 
 | Variable | Consumed by | Effect |
 |----------|-------------|--------|
-| `RL_AUTH_MAX`, `RL_AUTH_WINDOW_MS`, `RL_AUTH_ABUSE_THRESHOLD` (and related `RL_*`) | `src/config/rateLimit.ts`, `src/auth/rateLimitKey.ts` | The `auth` rate-limit tier keys its per-client bucket off `X-API-Key` when present (falls back to client IP); this governs `/api/v1/auth/*` endpoints, **not** the `api-keys` management routes (see §4.5) |
-| `JWT_SECRET` | `src/middleware/adminAuthGuard.ts`, `src/auth/authenticate.ts` | Required for the JWT branch of `adminAuthGuard`/`requireAuth`; irrelevant to the API-key branch |
+| `RL_AUTH_MAX`, `RL_AUTH_WINDOW_MS`, `RL_AUTH_ABUSE_THRESHOLD` (and related `RL_*`) | `src/rateLimit.ts`, `src/rateLimit.ts` | The `auth` rate-limit tier keys its per-client bucket off `X-API-Key` when present (falls back to client IP); this governs `/api/v1/auth/*` endpoints, **not** the `api-keys` management routes (see §4.5) |
+| `JWT_SECRET` | `src/auth/scopedApiKeyMiddleware.ts`, `src/auth/middleware.ts` | Required for the JWT branch of `adminAuthGuard`/`requireAuth`; irrelevant to the API-key branch |
 
 > **⚠️ Known discrepancy — `ADMIN_API_KEY` / `ADMIN_API_KEY_SCOPES` are dead
-> config.** `src/config/env.schema.ts` defines and validates
+> config.** `src/config.ts` defines and validates
 > `ADMIN_API_KEY` (optional string) and `ADMIN_API_KEY_SCOPES` (comma-separated
 > list, defaulting to `['deploy:*', '*', 'jobs:admin', 'jobs:*']`), and
 > `.env.example` documents `ADMIN_API_KEY`, `ADMIN_API_KEY_HASH`, and
@@ -177,10 +177,10 @@ Scopes are strings matched against `resource:action`:
 | `*:action` | One action on any resource | same |
 | `*` | Full access — admin keys only | same |
 
-Creation-time validation (`src/controllers/apiKeyController.ts`) rejects
+Creation-time validation (`src/auth/apiKeysConfig.ts`) rejects
 malformed scope strings with `400 Invalid scope format` before the key is
 ever generated. Request-time validation (`requireApiKeyScope` in
-`src/auth/apiKeyMiddleware.ts`) checks the authenticated key's `scope` array
+`src/auth/scopedApiKeyMiddleware.ts`) checks the authenticated key's `scope` array
 against the route's required `resource:action` and returns `403` on mismatch.
 
 Since issue #1391, request-time matching is a **closed grammar** rather than
@@ -211,7 +211,7 @@ Two related fail-closed rules on the request path:
 
 ### 2.3 Admin scope allowlist
 
-`src/middleware/adminAuthGuard.ts` defines:
+`src/auth/scopedApiKeyMiddleware.ts` defines:
 
 ```ts
 const REQUIRED_ADMIN_SCOPES = new Set(['deploy:*', '*', 'jobs:admin', 'jobs:*']);
@@ -226,11 +226,11 @@ non-admin wildcards will **not** satisfy this guard even though they satisfy
 ### 2.4 Pagination configuration
 
 `GET /api/v1/api-keys` is cursor-paginated via `listApiKeysPage`
-(`src/database/index.ts`):
+(`src/persistence.ts`):
 
 | Parameter | Behavior |
 |-----------|----------|
-| `limit` | Optional, 1–`MAX_PAGE_LIMIT` (100, from `src/utils/pagination.ts`). Out-of-range or non-numeric values are **clamped**, not rejected — a request for `limit=99999` silently returns 100 rows. Omitted/non-positive falls back to `DEFAULT_PAGE_LIMIT`. |
+| `limit` | Optional, 1–`MAX_PAGE_LIMIT` (100, from `src/store/listing.ts`). Out-of-range or non-numeric values are **clamped**, not rejected — a request for `limit=99999` silently returns 100 rows. Omitted/non-positive falls back to `DEFAULT_PAGE_LIMIT`. |
 | `cursor` | Opaque, from the previous page's `nextCursor`. A malformed or tampered cursor is rejected with `400` by `decodeCursor` (`src/contracts/cursor.repository.ts`) — this is checked in the controller **before** hitting the database. |
 
 Ordering is stable (`created_at DESC`, `id DESC` tiebreak) so concurrent
@@ -249,11 +249,11 @@ inserts never shift already-issued cursors.
 | `"Error rotating API key:"` | `error` (console) | `apiKeyController.rotateApiKeyController` | Unhandled exception during rotation |
 | `"Error deactivating API key:"` | `error` (console) | `apiKeyController.deactivateApiKeyController` | Unhandled exception during deactivation |
 | `"Error getting API key:"` | `error` (console) | `apiKeyController.getApiKeyController` | Unhandled exception during key lookup |
-| `"API key validation error:"` | `error` (console) | `src/auth/apiKeyMiddleware.ts` (`authenticateApiKey`) | `validateApiKey` threw — DB error or crypto failure on the consuming path; results in `500`, not `401`. Unchanged by #1391 |
-| `auth_api_key_rejected` | `debug` / `warn` | `src/auth/apiKeyMiddleware.ts` | Credential refused. Carries a stable `reason` and `path`, never the credential. Reason codes: `missing_header`, `key_empty`, `key_blank` (debug); `header_not_string`, `key_too_long`, `key_not_canonical`, `key_rejected` (warn). See docs/runbook-auth.md §3.1.1 |
+| `"API key validation error:"` | `error` (console) | `src/auth/scopedApiKeyMiddleware.ts` (`authenticateApiKey`) | `validateApiKey` threw — DB error or crypto failure on the consuming path; results in `500`, not `401`. Unchanged by #1391 |
+| `auth_api_key_rejected` | `debug` / `warn` | `src/auth/scopedApiKeyMiddleware.ts` | Credential refused. Carries a stable `reason` and `path`, never the credential. Reason codes: `missing_header`, `key_empty`, `key_blank` (debug); `header_not_string`, `key_too_long`, `key_not_canonical`, `key_rejected` (warn). See docs/runbook-auth.md §3.1.1 |
 | `auth_api_key_scope_denied` | `warn` | `requireApiKeyScope` | Authenticated key lacks the required scope (`scope_mismatch`) or its stored `scope` is unreadable (`scope_unreadable`) |
 
-`validateApiKey` itself (`src/auth/apiKeys.ts`) does **not** log on a simple
+`validateApiKey` itself (`src/auth/apiKeysConfig.ts`) does **not** log on a simple
 invalid-key or malformed-hash result — those are silent `null` returns by
 design, to avoid leaking timing/format information. Only unexpected
 exceptions surface as the `"API key validation error:"` log line above.
@@ -352,7 +352,7 @@ curl -H "X-API-Key: <key>" http://localhost:3001/api/v1/contracts
 
 **Root cause:** the key's `scope` array does not contain an entry matching
 `requireApiKeyScope`'s exact match, `resource:*`, `*:action`, or `*` rules
-(`src/auth/apiKeyMiddleware.ts`). The response body already tells you the
+(`src/auth/scopedApiKeyMiddleware.ts`). The response body already tells you the
 required scope and what the key actually carries — no guessing needed.
 
 **Recovery:** either rotate/recreate the key with a scope that covers the
@@ -369,7 +369,7 @@ curl -H "X-API-Key: <key>" http://localhost:3001/api/v1/admin/deploy/status
 → 403 { "error": "API key does not have admin scope." }
 ```
 
-**Root cause:** `adminAuthGuard` (`src/middleware/adminAuthGuard.ts`) requires
+**Root cause:** `adminAuthGuard` (`src/auth/scopedApiKeyMiddleware.ts`) requires
 one of exactly `deploy:*`, `*`, `jobs:admin`, `jobs:*` (§2.3). A key scoped
 `contracts:*` or even a broad-looking `admin:*` does **not** satisfy this —
 only the four literal strings in `REQUIRED_ADMIN_SCOPES` count.
@@ -406,9 +406,9 @@ sqlite3 talenttrust.db "SELECT 1;"   # or your configured backend
 
 ### 4.5 API key management endpoints have no dedicated rate limit
 
-**Observation:** `src/routes/apiKeys.routes.ts` applies no rate-limiter
+**Observation:** `src/app.ts` applies no rate-limiter
 middleware to any of its five routes. The `auth` rate-limit tier
-(`src/config/rateLimit.ts`) keys off `X-API-Key` for the **login/register/
+(`src/rateLimit.ts`) keys off `X-API-Key` for the **login/register/
 refresh/logout** endpoints under `/api/v1/auth/*` — it does not apply to
 `/api/v1/api-keys*`. In practice this means an authenticated caller (or
 anyone who compromises a session/JWT) can call `POST /api/v1/api-keys`
@@ -454,7 +454,7 @@ pool indefinitely.
 **Symptoms:** A specific key never validates, even with the correct
 plain-text value, and no `500`/exception is raised (fails closed, silently).
 
-**Root cause:** `isValidSaltHashFormat` (`src/auth/apiKeys.ts`) requires the
+**Root cause:** `isValidSaltHashFormat` (`src/auth/apiKeysConfig.ts`) requires the
 stored `key_hash` to be exactly `"<32-hex-salt>:<128-hex-hash>"` — non-empty,
 exactly one colon, both parts present, both hex, both the exact expected
 length. Malformed input (bad migration, manual DB edit, truncated write) is
@@ -603,12 +603,12 @@ without the original plain-text key, which the server never stores.
 
 ### 6.6 Add rate limiting to the management routes (if abuse is observed)
 
-Bind an existing tier from `rateLimitConfig` (`src/config/rateLimit.ts`) to
+Bind an existing tier from `rateLimitConfig` (`src/rateLimit.ts`) to
 `apiKeysRouter`, mirroring how other write-heavy routers are protected
 elsewhere in `src/app.ts`. `sensitive` (300 req/min default) or `strict` (180
 req/min default) are the closest existing fits for a write-capable
 management surface; add the limiter middleware ahead of
-`authenticateMiddleware` in `src/routes/apiKeys.routes.ts` for each route, or
+`authenticateMiddleware` in `src/app.ts` for each route, or
 as a router-level `router.use(...)` at the top of the file. This is a
 capability gap today (§4.5), not a supported runtime toggle — it requires a
 code change.

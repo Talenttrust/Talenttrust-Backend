@@ -70,7 +70,7 @@ Add a **Health Endpoint** section to the existing `README.md` under the Scripts 
 | `uptimeSeconds` | Process uptime in seconds |
 | `probes` | Array of dependency probe results |
 
-See [docs/backend/health.md](docs/backend/health.md) for full documentation.
+See [docs/backend/health.md](./health.md) for full documentation.
 
 ### Environment Variables
 

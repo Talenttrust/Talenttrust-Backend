@@ -166,7 +166,7 @@ wallet stay valid.
 
 ## 8. Pluggable wallet auth state store (`AuthStateStore`)
 
-For wallet-signature auth (`GET /api/v1/auth/challenge`, `POST /api/v1/auth/token`, and `POST /api/v1/auth/logout`), challenge nonces and revoked JWT `jti` entries are stored through the async `AuthStateStore` interface defined in [src/auth/revocation.ts](src/auth/revocation.ts):
+For wallet-signature auth (`GET /api/v1/auth/challenge`, `POST /api/v1/auth/token`, and `POST /api/v1/auth/logout`), challenge nonces and revoked JWT `jti` entries are stored through the async `AuthStateStore` interface defined in [src/auth/revocation.ts](../src/auth/revocation.ts):
 
 ```ts
 export interface AuthStateStore {
@@ -220,4 +220,4 @@ const app = createApp({
 - `src/auth/revocation.ts` contains the access-token revocation list and hashed refresh-family store.
 - `src/auth/middleware.ts` checks access-token and family revocation.
 - `src/app.ts` mounts the public challenge, token, refresh, and logout endpoints.
-Any custom adapter can be verified against the shared-store contract test suite (`runAuthStateStoreContractTests`) in [tests/auth.test.ts](tests/auth.test.ts).
+Any custom adapter can be verified against the shared-store contract test suite (`runAuthStateStoreContractTests`) in [tests/auth.test.ts](../tests/auth.test.ts).

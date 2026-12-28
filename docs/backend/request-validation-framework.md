@@ -12,8 +12,8 @@ Validated segments:
 
 ## Implementation
 
-- Schema utilities: `src/validation/requestSchema.ts`
-- Middleware factory: `src/middleware/requestValidation.ts`
+- Schema utilities: `src/validation/schemas.ts`
+- Middleware factory: `src/validation/middleware.ts`
 - Route integration: `src/index.ts`
 
 ### Structured doc comments

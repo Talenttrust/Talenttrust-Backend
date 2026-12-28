@@ -2,7 +2,7 @@
 
 Milestones in TalentTrust are a first-class field on the Contract resource. There are no standalone milestone endpoints — all milestone operations flow through the contracts API.
 
-**Cross-references:** [`src/routes/contracts.routes.ts`](../src/routes/contracts.routes.ts), [`src/modules/contracts/dto/contract.dto.ts`](../src/modules/contracts/dto/contract.dto.ts), [`src/contracts/bounds.ts`](../src/contracts/bounds.ts)
+**Cross-references:** [`src/routes/contracts.ts`](../src/routes/contracts.ts), [`src/validation/schemas.ts`](../src/validation/schemas.ts), [`src/validation/schemas.ts`](../src/validation/schemas.ts)
 
 ---
 
@@ -38,24 +38,24 @@ Milestones in TalentTrust are a first-class field on the Contract resource. Ther
 
 | Field | Type | Required | Constraints | Source |
 |-------|------|----------|-------------|--------|
-| `title` | `string` | Yes | 1–100 characters | [`contract.dto.ts:16`](../src/modules/contracts/dto/contract.dto.ts#L16) |
-| `description` | `string` | Create: no (default `''`), Update: yes | 1–500 characters | [`contract.dto.ts:17`](../src/modules/contracts/dto/contract.dto.ts#L17) |
-| `amount` | `number` | Yes | Positive (`> 0`) | [`contract.dto.ts:18`](../src/modules/contracts/dto/contract.dto.ts#L18) |
-| `deadline` | `string` | No | Valid ISO 8601 datetime | [`contract.dto.ts:19`](../src/modules/contracts/dto/contract.dto.ts#L19) |
-| `completed` | `boolean` | No | Defaults to `false` | [`contract.dto.ts:20`](../src/modules/contracts/dto/contract.dto.ts#L20) |
+| `title` | `string` | Yes | 1–100 characters | [`contract.dto.ts:16`](../src/validation/schemas.ts) |
+| `description` | `string` | Create: no (default `''`), Update: yes | 1–500 characters | [`contract.dto.ts:17`](../src/validation/schemas.ts) |
+| `amount` | `number` | Yes | Positive (`> 0`) | [`contract.dto.ts:18`](../src/validation/schemas.ts) |
+| `deadline` | `string` | No | Valid ISO 8601 datetime | [`contract.dto.ts:19`](../src/validation/schemas.ts) |
+| `completed` | `boolean` | No | Defaults to `false` | [`contract.dto.ts:20`](../src/validation/schemas.ts) |
 
 ---
 
 ## Policy Bounds
 
-Defined in [`src/contracts/bounds.ts:9-10`](../src/contracts/bounds.ts#L9-L10):
+Defined in [`src/validation/schemas.ts:9-10`](../src/validation/schemas.ts):
 
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `MAX_MILESTONES_PER_CONTRACT` | `20` | Maximum number of milestones per contract |
 | `MAX_CONTRACT_AMOUNT_STROOPS` | `100,000,000,000,000` | Maximum contract amount in stroops (10,000,000 XLM) |
 
-**Additional business rule** (enforced in [`contracts.service.ts:71-81`](../src/services/contracts.service.ts#L71-L81)):
+**Additional business rule** (enforced in [`contracts.service.ts:71-81`](../src/store/contracts.ts)):
 - The sum of all milestone `amount` values must not exceed the contract's `budget`.
 
 ---
@@ -104,10 +104,10 @@ Accepted values (case-insensitive): `true`, `false`, `1`, `0`.
 
 | Concern | File |
 |---------|------|
-| Flag declaration (Zod schema) | [`src/config/env.schema.ts`](../src/config/env.schema.ts) |
-| Flag in `AppConfig` / `loadConfig` | [`src/appConfiguration.ts`](../src/appConfiguration.ts) |
-| Service-layer enforcement | [`src/services/contracts.service.ts`](../src/services/contracts.service.ts) |
-| Flag unit tests | [`src/services/milestones.flag.test.ts`](../src/services/milestones.flag.test.ts) |
+| Flag declaration (Zod schema) | [`src/config.ts`](../src/config.ts) |
+| Flag in `AppConfig` / `loadConfig` | [`src/config.ts`](../src/config.ts) |
+| Service-layer enforcement | [`src/store/contracts.ts`](../src/store/contracts.ts) |
+| Flag unit tests | [`tests/app.test.ts`](../tests/app.test.ts) |
 
 ---
 
@@ -427,18 +427,18 @@ Returns the enforced per-contract limits for client discovery.
 
 | HTTP Status | Code | Message | Source |
 |-------------|------|---------|--------|
-| `400` | `validation_error` | Request validation failed | [`validate.middleware.ts:46-51`](../src/middleware/validate.middleware.ts#L46-L51) |
-| `400` | `bad_request` | Idempotency-Key header is required | [`contractIdempotency.ts:67-74`](../src/middleware/contractIdempotency.ts#L67-L74) |
-| `400` | `ERR_MISSING_VERSION` | version field is required for updates | [`appError.ts:80-82`](../src/errors/appError.ts#L80-L82) |
-| `400` | `ERR_INVALID_VERSION` | version must be a non-negative integer | [`appError.ts:85-88`](../src/errors/appError.ts#L85-L88) |
-| `401` | `unauthorized` | Authentication is required | [`contractIdempotency.ts:80-88`](../src/middleware/contractIdempotency.ts#L80-L88) |
-| `404` | `not_found` | The requested resource was not found | [`appError.ts:67-70`](../src/errors/appError.ts#L67-L70) |
-| `409` | `ERR_CONFLICT` | Version conflict | [`appError.ts:91-94`](../src/errors/appError.ts#L91-L94) |
-| `409` | `conflict` | Idempotency-Key was reused with a different request body | [`contractIdempotency.ts:97-104`](../src/middleware/contractIdempotency.ts#L97-L104) |
-| `422` | `contract_bounds_error` | Milestone count N exceeds maximum of 20 | [`bounds.ts:63`](../src/contracts/bounds.ts#L63) |
-| `422` | `contract_bounds_error` | Total milestone amount exceeds maximum contract amount of 100000000000000 stroops | [`bounds.ts:73`](../src/contracts/bounds.ts#L73) |
-| `422` | `contract_bounds_error` | Total milestone amount exceeds maximum contract amount (milestones total N exceeds budget of M) | [`contracts.service.ts:78-79`](../src/services/contracts.service.ts#L78-L79) |
-| `500` | `internal_error` | An unexpected error occurred | [`appError.ts:193-202`](../src/errors/appError.ts#L193-L202) |
+| `400` | `validation_error` | Request validation failed | [`validate.middleware.ts:46-51`](../src/validation/middleware.ts) |
+| `400` | `bad_request` | Idempotency-Key header is required | [`contractIdempotency.ts:67-74`](../src/idempotency.ts) |
+| `400` | `ERR_MISSING_VERSION` | version field is required for updates | [`appError.ts:80-82`](../src/errors.ts) |
+| `400` | `ERR_INVALID_VERSION` | version must be a non-negative integer | [`appError.ts:85-88`](../src/errors.ts) |
+| `401` | `unauthorized` | Authentication is required | [`contractIdempotency.ts:80-88`](../src/idempotency.ts) |
+| `404` | `not_found` | The requested resource was not found | [`appError.ts:67-70`](../src/errors.ts) |
+| `409` | `ERR_CONFLICT` | Version conflict | [`appError.ts:91-94`](../src/errors.ts) |
+| `409` | `conflict` | Idempotency-Key was reused with a different request body | [`contractIdempotency.ts:97-104`](../src/idempotency.ts) |
+| `422` | `contract_bounds_error` | Milestone count N exceeds maximum of 20 | [`bounds.ts:63`](../src/validation/schemas.ts) |
+| `422` | `contract_bounds_error` | Total milestone amount exceeds maximum contract amount of 100000000000000 stroops | [`bounds.ts:73`](../src/validation/schemas.ts) |
+| `422` | `contract_bounds_error` | Total milestone amount exceeds maximum contract amount (milestones total N exceeds budget of M) | [`contracts.service.ts:78-79`](../src/store/contracts.ts) |
+| `500` | `internal_error` | An unexpected error occurred | [`appError.ts:193-202`](../src/errors.ts) |
 
 ---
 
@@ -455,7 +455,7 @@ All milestones endpoints require a valid JWT Bearer token.
 | `freelancer` | DENY | OWN | OWN | DENY | OWN |
 | `auditor` | DENY | ALLOW | DENY | DENY | ALLOW |
 
-**OWN** = Only if the authenticated user's ID matches the contract's `clientId` (verified via [`getContractOwnerId`](../src/routes/contracts.routes.ts#L30-L33) DB lookup).
+**OWN** = Only if the authenticated user's ID matches the contract's `clientId` (verified via [`getContractOwnerId`](../src/routes/contracts.ts) DB lookup).
 
 ### JWT Payload
 
@@ -484,7 +484,7 @@ Contract creation (`POST /api/v1/contracts`) requires an `Idempotency-Key` heade
 | Replay with same key + different body | `409 Conflict` |
 | Missing key | `400 Bad Request` |
 
-Source: [`src/middleware/contractIdempotency.ts`](../src/middleware/contractIdempotency.ts)
+Source: [`src/idempotency.ts`](../src/idempotency.ts)
 
 ---
 
@@ -498,7 +498,7 @@ All `PATCH` requests must include a `version` field. The update succeeds only if
 3. If version matches → update succeeds, version incremented
 4. If version differs → `409 ERR_CONFLICT`
 
-Source: [`src/services/contracts.service.ts:130-167`](../src/services/contracts.service.ts#L130-L167)
+Source: [`src/store/contracts.ts:130-167`](../src/store/contracts.ts)
 
 ---
 
@@ -514,4 +514,4 @@ Milestones support soft-delete so deletes are reversible within a retention wind
 | Retention | `MILESTONES_SOFT_DELETE_RETENTION_DAYS` (default **30**) |
 | Purge | `runMilestonesSoftDeletePurge()` hard-deletes soft-deleted rows past the window (maintenance / cron) |
 
-Sources: [`src/services/milestones.service.ts`](../src/services/milestones.service.ts), [`src/controllers/milestones.softdelete.controller.ts`](../src/controllers/milestones.softdelete.controller.ts), [`src/utils/softDelete.ts`](../src/utils/softDelete.ts)
+Sources: [`src/store/contracts.ts`](../src/store/contracts.ts), [`src/routes/contracts.ts`](../src/routes/contracts.ts), [`src/store/contracts.ts`](../src/store/contracts.ts)

@@ -206,7 +206,7 @@ Example `400` when a private IP or invalid URL is submitted:
 Pass the raw request body string (before JSON parsing) to `verifyWebhookSignature` from `src/webhooks.ts`:
 
 ```ts
-import { verifyWebhookSignature } from './src/webhooks';
+import { verifyWebhookSignature } from './src/webhooks.ts';
 
 const isValid = verifyWebhookSignature(
   subscriptionSecret, // `secret` returned on create or rotate-secret

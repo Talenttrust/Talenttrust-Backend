@@ -4,12 +4,12 @@ The `SorobanRpcService` provides a clean interface for the TalentTrust backend t
 
 ## Configuration
 
-The service leverages environment variables loaded via `src/config/index.ts`.
+The service leverages environment variables loaded via `src/config.ts`.
 
 - `SOROBAN_RPC_URL`: The URL of the Soroban RPC endpoint (default: `https://rpc-futurenet.stellar.org:443`).
 - `SOROBAN_NETWORK_PASSPHRASE`: The network passphrase (default: `Test SDF Future Network ; October 2022`).
 
-The Stellar RPC client (`src/rpc/stellarClient.ts`) honours additional production-grade transport knobs (validated by `src/rpc/stellarConfig.ts` and mirrored in `src/config/env.schema.ts`):
+The Stellar RPC client (`src/stellar/client.ts`) honours additional production-grade transport knobs (validated by `src/config.ts` and mirrored in `src/config.ts`):
 
 | Variable | Default | Range | Purpose |
 | --- | --- | --- | --- |
@@ -47,14 +47,14 @@ if (status.status === 'SUCCESS') {
 
 ## Transport Resilience: Timeout & Retries
 
-The default transport (`defaultTransport` in `src/rpc/stellarClient.ts`) is **not** a bare `fetch`. It is composed of:
+The default transport (`defaultTransport` in `src/stellar/client.ts`) is **not** a bare `fetch`. It is composed of:
 
 1. **Per-attempt timeout** — every fetch attempt is wrapped in an `AbortController`
    whose `abort()` fires after `STELLAR_RPC_TIMEOUT_MS`. The transport converts
    the platform-specific `AbortError` into a typed `StellarTimeoutError` so
    callers can branch on it without string matching.
 2. **Bounded HTTP retries** — the transport runs each request through
-   `withRetry` (from `src/utils/retry.ts`) with exponential backoff and
+   `withRetry` (from `src/stellar/rpc.ts`) with exponential backoff and
    jitter. The budget is `STELLAR_RPC_MAX_RETRIES + 1` total attempts.
 
 ### Retry classification
@@ -78,9 +78,9 @@ This means a transient blip that heals within the retry budget does **not**
 count multiple times against the breaker's 5-failure threshold — important
 because retry-amplified counts would otherwise trip the breaker prematurely.
 
-## Circuit Breaker Protection
+## Resilience & Timeouts
 
-All Soroban RPC calls are routed through a `CircuitBreaker` instance (`stellar-rpc`) that prevents cascading failures when the Stellar network degrades. See [Circuit Breaker documentation](./circuit-breaker.md) for the state machine, configuration, and admin operations.
+Soroban RPC calls are bounded by `RPC_TIMEOUT_MS` (see [`src/stellar/rpc.ts`](../../src/stellar/rpc.ts) and [`src/config.ts`](../../src/config.ts)) to prevent cascading failures when the Stellar network degrades.
 
 ## Typed Errors
 
@@ -93,7 +93,7 @@ failures to the correct HTTP status:
 
 ## Testing
 
-Tests live in `src/rpc/stellarClient.test.ts` and cover:
+Tests live in `tests/chain-read.test.ts` and cover:
 
 - Successful single-attempt calls.
 - Timeout paths (AbortController fires → `StellarTimeoutError`).
@@ -108,5 +108,5 @@ Tests live in `src/rpc/stellarClient.test.ts` and cover:
 Run via:
 
 ```bash
-npm run test -- --coverage src/rpc/stellarClient.test.ts
+npm run test -- --coverage tests/chain-read.test.ts
 ```

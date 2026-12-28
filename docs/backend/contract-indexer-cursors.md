@@ -320,7 +320,6 @@ await indexer.indexBatch('source', events);
 ## References
 
 - [Contract Event Processing](./contract-event-processing.md) - Event validation and dedupe
-- [Database Architecture](./database.md) - Persistence layer
 - [Error Handling](./error-handling.md) - Error categorization
 
 ## Appendix: FAQ

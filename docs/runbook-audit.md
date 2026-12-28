@@ -9,8 +9,8 @@ triage, and step-by-step recovery procedures.
 > **Related docs:**
 > - [Audit API Contract](./audit.md) — full API reference, entry schema, hash chain
 > - [docs/backend/audit-log.md](./backend/audit-log.md) — architecture, redaction policy, security considerations
-> - [Event Audit Repository](../src/repository/eventAuditRepository.ts) — event processing audit trails
-> - [Compliance Audit Logger](../src/retention/audit.ts) — retention/archival/deletion proof
+> - [Event Audit Repository](../src/audit.ts) — event processing audit trails
+> - [Compliance Audit Logger](../src/audit.ts) — retention/archival/deletion proof
 > - [docs/configuration.md](./configuration.md) — retry-policy env-var overrides
 > - [docs/deploy.md](./deploy.md) — blue/green deploy notes
 > - [docs/observability.md](./observability.md) — metrics and alerting
@@ -60,15 +60,15 @@ Incoming Request
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| Audit Router | `src/audit/router.ts` | REST handlers for query, integrity, export |
-| Audit Service | `src/audit/service.ts` | Application-level facade with typed log methods |
-| Audit Store | `src/audit/store.ts` | In-memory append-only store with SHA-256 hash chain |
-| SQLite Repository | `src/audit/sqliteRepository.ts` | Durable SQLite backend with schema, indexes, streaming |
-| Repository Factory | `src/audit/repository.ts` | Selects backend based on `AUDIT_STORAGE_BACKEND` |
-| Redaction | `src/audit/redact.ts` | Deterministic redaction of sensitive headers/body keys |
-| Export Service | `src/audit/exportService.ts` | NDJSON and CSV export with CSV-injection protection |
-| Protected Endpoint Middleware | `src/audit/protectedEndpointMiddleware.ts` | Auto-audit for auth-protected routes |
-| Audit Middleware | `src/audit/middleware.ts` | Attaches `res.locals.audit.log()` helper |
+| Audit Router | `src/app.ts` | REST handlers for query, integrity, export |
+| Audit Service | `src/audit.ts` | Application-level facade with typed log methods |
+| Audit Store | `src/audit.ts` | In-memory append-only store with SHA-256 hash chain |
+| SQLite Repository | `src/audit.ts` | Durable SQLite backend with schema, indexes, streaming |
+| Repository Factory | `src/audit.ts` | Selects backend based on `AUDIT_STORAGE_BACKEND` |
+| Redaction | `src/audit.ts` | Deterministic redaction of sensitive headers/body keys |
+| Export Service | `src/audit.ts` | NDJSON and CSV export with CSV-injection protection |
+| Protected Endpoint Middleware | `src/audit.ts` | Auto-audit for auth-protected routes |
+| Audit Middleware | `src/audit.ts` | Attaches `res.locals.audit.log()` helper |
 
 ### 1.2 Event Processing Audit
 
@@ -76,7 +76,7 @@ Tracks event ingestion results for the contract event pipeline:
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| EventAuditService | `src/repository/eventAuditRepository.ts` | Deduplication, idempotency, correlation IDs |
+| EventAuditService | `src/audit.ts` | Deduplication, idempotency, correlation IDs |
 
 ### 1.3 Compliance Audit Logger
 
@@ -84,7 +84,7 @@ Cryptographic proof for retention/archival/deletion:
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| ComplianceAuditLogger | `src/retention/audit.ts` | HMAC-SHA256 signed compliance records |
+| ComplianceAuditLogger | `src/audit.ts` | HMAC-SHA256 signed compliance records |
 
 ---
 
@@ -100,7 +100,7 @@ Cryptographic proof for retention/archival/deletion:
 
 ### 2.2 Rate limit configuration
 
-Configured in `src/config/rateLimit.ts`:
+Configured in `src/rateLimit.ts`:
 
 | Tier | Max Requests | Window | Abuse Threshold | Endpoint |
 |------|-------------|--------|-----------------|----------|
@@ -108,7 +108,7 @@ Configured in `src/config/rateLimit.ts`:
 | `auditExport` | 5 | 3600s (1hr) | 3 | `GET /api/v1/audit/export` |
 | `auditIntegrity` | 10 | 60s | 3 | `GET /api/v1/audit/integrity` |
 
-Rate limit env-var overrides (see `src/config/rateLimit.ts`):
+Rate limit env-var overrides (see `src/rateLimit.ts`):
 - `RL_AUDIT_MAX` — override `audit` tier max requests
 - `RL_AUDIT_EXPORT_MAX` — override `auditExport` tier max requests
 - `RL_AUDIT_INTEGRITY_MAX` — override `auditIntegrity` tier max requests
@@ -122,7 +122,7 @@ router.use('/api/v1/audit', requireAuth, requireRole('admin', 'auditor'), rateLi
 
 ### 2.4 Storage backend selection
 
-The `createDefaultAuditRepository()` factory in `src/audit/repository.ts`:
+The `createDefaultAuditRepository()` factory in `src/audit.ts`:
 - Reads `AUDIT_STORAGE_BACKEND` env var
 - `memory` → `AuditStore` (in-memory hash chain, lost on restart)
 - `sqlite` → `SqliteAuditRepository` (persistent, survives restart)
@@ -370,13 +370,13 @@ Sensitive headers (authorization, cookies) or body fields (passwords, tokens)
 visible in raw audit entries.
 
 **Root causes:**
-1. **Redaction missed a new header or field** — check `src/audit/redact.ts` patterns.
+1. **Redaction missed a new header or field** — check `src/audit.ts` patterns.
 2. **Direct API call bypassing middleware** — `POST /api/v1/audit` accepts raw payloads.
 3. **New sensitive field not in redaction list** — update `SENSITIVE_KEYS` in `redact.ts`.
 
 **Recovery:**
 ```bash
-# 1. Update redaction patterns in src/audit/redact.ts
+# 1. Update redaction patterns in src/audit.ts
 # 2. Re-deploy
 # 3. Existing entries are NOT retroactively redacted; delete or archive if necessary
 ```
@@ -460,18 +460,18 @@ curl -H "Authorization: Bearer $TOKEN" /api/v1/audit/integrity
 | Resource | Path | Lines | Purpose |
 |----------|------|-------|---------|
 | Route mounting | `src/index.ts` | 49-56 | Mounts audit router with auth + rate limiting |
-| Rate limit config | `src/config/rateLimit.ts` | 165-222 | Audit rate limit tiers |
-| Env schema | `src/config/env.schema.ts` | 53-55, 288-310 | `COMPLIANCE_AUDIT_SECRET` validation |
-| Router | `src/audit/router.ts` | 1-331 | REST endpoint handlers |
-| Service | `src/audit/service.ts` | 1-208 | Application-level audit facade |
-| Store | `src/audit/store.ts` | 1-292 | In-memory hash chain |
-| SQLite repo | `src/audit/sqliteRepository.ts` | 1-392 | Persistent storage |
-| Repository factory | `src/audit/repository.ts` | 1-43 | Backend selection |
-| Redaction | `src/audit/redact.ts` | 1-202 | Sensitive data stripping |
-| Protected endpoint middleware | `src/audit/protectedEndpointMiddleware.ts` | 1-178 | Auto-audit for routes |
-| Export service | `src/audit/exportService.ts` | 1-352 | NDJSON/CSV export |
-| Types | `src/audit/types.ts` | 1-151 | AuditEntry, AuditAction, etc. |
-| Event audit | `src/repository/eventAuditRepository.ts` | 1-193 | Event processing audit |
-| Retention audit | `src/retention/audit.ts` | 1-324 | Compliance proof logging |
+| Rate limit config | `src/rateLimit.ts` | 165-222 | Audit rate limit tiers |
+| Env schema | `src/config.ts` | 53-55, 288-310 | `COMPLIANCE_AUDIT_SECRET` validation |
+| Router | `src/app.ts` | 1-331 | REST endpoint handlers |
+| Service | `src/audit.ts` | 1-208 | Application-level audit facade |
+| Store | `src/audit.ts` | 1-292 | In-memory hash chain |
+| SQLite repo | `src/audit.ts` | 1-392 | Persistent storage |
+| Repository factory | `src/audit.ts` | 1-43 | Backend selection |
+| Redaction | `src/audit.ts` | 1-202 | Sensitive data stripping |
+| Protected endpoint middleware | `src/audit.ts` | 1-178 | Auto-audit for routes |
+| Export service | `src/audit.ts` | 1-352 | NDJSON/CSV export |
+| Types | `src/audit.ts` | 1-151 | AuditEntry, AuditAction, etc. |
+| Event audit | `src/audit.ts` | 1-193 | Event processing audit |
+| Retention audit | `src/audit.ts` | 1-324 | Compliance proof logging |
 | Audit API contract | `docs/audit.md` | 1-488 | Full REST API reference |
 | Audit tech reference | `docs/backend/audit-log.md` | 1-393 | Architecture & design |

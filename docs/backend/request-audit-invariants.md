@@ -21,7 +21,7 @@ Metadata must be a bounded JSON object: identifiers have a 128-character limit,
 metadata depth is at most five, objects at most 50 keys, arrays at most 200 items,
 strings at most 4,096 characters, and serialized metadata at most 16 KiB. Cycles,
 non-finite/unsafe numbers, non-JSON values, and prototype-pollution keys are
-rejected. See `src/audit/inputValidation.ts` for the shared rules.
+rejected. See `src/validation/middleware.ts` for the shared rules.
 
 The helper validates, copies through JSON serialization, revalidates the copy,
 redacts sensitive keys and email values with the existing audit redactor, and
@@ -69,7 +69,7 @@ omitted rather than persisted verbatim.
 
 ## Verification
 
-Regression tests in `src/audit/middleware.invariants.test.ts` use the real
+Regression tests in `tests/audit.test.ts` use the real
 in-memory store to check hash integrity after source mutation, repeated and
 interleaved operations, rejection before append, and recovery after a failed
 append. HTTP tests exercise forbidden routes and the safe error response after
@@ -77,7 +77,7 @@ a failed write. Existing middleware, feature-flag, protected endpoint, input
 validation, and correlation-ID suites check compatibility.
 
 ```sh
-npm test -- --runInBand --runTestsByPath src/audit/middleware.invariants.test.ts src/audit/middleware.test.ts src/audit/audit.flag.test.ts src/audit/protectedEndpointMiddleware.test.ts src/audit/inputValidation.test.ts src/utils/correlationId.test.ts
+npm test -- --runInBand --runTestsByPath tests/audit.test.ts tests/audit.test.ts tests/audit.test.ts tests/audit.test.ts tests/audit.test.ts tests/logging.test.ts
 ```
 
 These checks cover the helper's guarantees, not repository-wide concurrency,

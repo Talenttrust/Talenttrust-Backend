@@ -3,19 +3,19 @@
 **Note:** This file should be updated for any future changes to the audit API. Add a brief entry for each notable change and ensure the PR description references this changelog.
 
 ## 2026-07-27
-- **Data Retention Documentation** (`4d3c01f`) - Documented audit data retention policy in `docs/audit-retention.md`. Clarified retention periods, archival processes, and compliance requirements for audit log data.
+- **Data Retention Documentation** (`4d3c01f`) - Documented audit log retention behavior (later pruned after audit storage standardized on bounded in-memory entries in `src/audit.ts`).
 
 ## 2026-07-26
 - **Response Compression** (`cc52ab1`) - Added automatic response compression for audit endpoints. Responses above threshold are compressed using gzip/deflate to reduce bandwidth usage.
-- **Validation Schemas** (`bfd0979`) - Added Zod validation schemas for audit operations (`src/audit/dto/audit.dto.ts`). Improves request validation and error messaging consistency.
+- **Validation Schemas** (`bfd0979`) - Added Zod validation schemas for audit operations (`src/audit.ts`). Improves request validation and error messaging consistency.
 - **Read Caching with Invalidation** (`074102f`) - Added read caching layer for audit GET operations with automatic cache invalidation on mutations. Improves performance for read-heavy audit queries.
 - **Feature Flag** (`9cc17f6`) - Added `AUDIT_ENABLED` feature flag for audit subsystem. Audit routes can be toggled via configuration. Returns 404 when disabled.
 - **LRU Eviction Test Fix** (`dd4fd3d`) - Fixed LRU eviction test timing consistency for audit cache. Ensures reliable test execution across different environments.
 
 ## 2026-07-25
-- **Service Layer Extraction** (`7261089`) - Extracted business logic from audit routes into a dedicated service layer (`src/audit/service.ts`). Improves testability and separation of concerns.
+- **Service Layer Extraction** (`7261089`) - Extracted business logic from audit routes into a dedicated service layer (`src/audit.ts`). Improves testability and separation of concerns.
 - **Bulk Operations Endpoint** (`87487a2`) - Added bulk operations endpoint for audit (`POST /api/v1/audit/bulk`). Supports batch creation of audit entries with validation and error reporting.
-- **Typed DTO Layer** (`9deeda8`) - Added typed Data Transfer Object layer for audit (`src/audit/dto/audit.dto.ts`). Improves type safety and API contract documentation.
+- **Typed DTO Layer** (`9deeda8`) - Added typed Data Transfer Object layer for audit (`src/audit.ts`). Improves type safety and API contract documentation.
 - **Idempotency-Key Support** (`6ef5b73`) - Added idempotency-key support for audit write endpoints. Prevents duplicate processing of identical requests within the TTL window.
 - **Request Validation and Bounds** (`07d71a5`) - Added comprehensive request validation and bounds checking for audit endpoints. Validates query parameters, limits, and offsets to prevent abuse.
 - **Rate Limiting** (`fb39160`) - Added rate limiting to audit endpoints. Prevents abuse with configurable rate limits and 429 responses with Retry-After headers.

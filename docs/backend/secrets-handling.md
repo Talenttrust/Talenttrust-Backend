@@ -6,7 +6,7 @@ This document describes how the application loads, transforms, manages, and rota
 
 ## Overview
 
-Secrets are managed through four constructs defined in `src/config/secrets.ts`:
+Secrets are managed through four constructs defined in `src/config.ts`:
 
 | Construct | Description |
 |---|---|
@@ -129,7 +129,7 @@ error rather than a runtime risk.
 
 ### Tests
 
-`src/config/secrets.test.ts` contains a dedicated `'transform error redaction'` suite that
+`tests/config.test.ts` contains a dedicated `'transform error redaction'` suite that
 asserts all four throw variants above produce error messages that contain neither the raw secret
 value nor any 4-character substring of it.
 
@@ -194,7 +194,7 @@ await signingKey.refresh(); // initial fetch before serving traffic
 2. **Transform errors are safe to log** — the re-thrown error from `EnvSecret` contains only the key name.
 3. **`RotatingSecret` refresh failures** are logged at `warn` level with only the secret name, never its value.
 4. **Default values in production** — secrets with development defaults (`JWT_SECRET`, `DATABASE_URL`) must be overridden via environment variables before deploying to production. The application does not enforce this automatically; use infrastructure-level checks (e.g., CI env-var validation) to catch missing production secrets early.
-5. **`redactSecret` from `src/utils/redact.ts`** can be used at any call site to replace a secret value with `[REDACTED]` before it reaches a logger or response body.
+5. **`redactSecret` from `src/logger.ts`** can be used at any call site to replace a secret value with `[REDACTED]` before it reaches a logger or response body.
 
 ```typescript
 import { redactSecret } from '../utils/redact';
@@ -208,7 +208,7 @@ logger.info('Using signing key', { key: redactSecret(signingKey.get()) });
 
 ## Testing
 
-Comprehensive tests are located in `src/config/secrets.test.ts`. These tests cover:
+Comprehensive tests are located in `tests/config.test.ts`. These tests cover:
 - Successful loading from environment variables
 - Usage of default values
 - Error handling for missing required secrets
@@ -223,7 +223,7 @@ Comprehensive tests are located in `src/config/secrets.test.ts`. These tests cov
 
 `JWT_SECRET` and `DATABASE_URL` are **required outside `development`/`test`**.
 If either is missing when `NODE_ENV` is `production` or `staging`, the app
-throws at boot (`initializeSecrets()` in `src/config/secrets.ts`) instead of
+throws at boot (`initializeSecrets()` in `src/config.ts`) instead of
 silently falling back to a committed default.
 
 ## JWT_SECRET rules

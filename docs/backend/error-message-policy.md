@@ -35,12 +35,12 @@ This document defines the safe error message policy enforced by the TalentTrust 
 
 ## Implementation
 
-The policy is implemented in `src/errors/safeErrors.ts` and enforced by:
+The policy is implemented in `src/errors.ts` and enforced by:
 
-- **`mapErrorToPayload()`** in `src/errors/appError.ts` — the canonical error serializer used by the envelope error handler.
-- **`errorHandler()`** in `src/middleware/errorHandlers.ts` — the global Express error handler mounted in `app.ts`.
-- **`errorHandler()`** in `src/middleware/errorHandler.ts` — the alternative handler used by some route modules.
-- **`errorHandler()`** in `src/middleware/error.middleware.ts` — the legacy handler retained for backward compatibility.
+- **`mapErrorToPayload()`** in `src/errors.ts` — the canonical error serializer used by the envelope error handler.
+- **`errorHandler()`** in `src/errors.ts` — the global Express error handler mounted in `app.ts`.
+- **`errorHandler()`** in `src/errors.ts` — the alternative handler used by some route modules.
+- **`errorHandler()`** in `src/errors.ts` — the legacy handler retained for backward compatibility.
 
 ### Sanitization
 
@@ -58,8 +58,8 @@ Forbidden patterns include:
 
 The policy is enforced by:
 
-1. **Unit tests** (`src/errors/safeErrors.test.ts`) — verify that `containsUnsafeContent`, `safeMessageForCode`, and `sanitizeErrorMessage` behave correctly for all known safe and unsafe patterns.
-2. **Integration tests** (`src/errors/errorMessagePolicy.integration.test.ts`) — fire HTTP requests at the running application and assert that no response body contains forbidden patterns, and that the envelope shape and machine codes are stable.
+1. **Unit tests** (`tests/errors.test.ts`) — verify that `containsUnsafeContent`, `safeMessageForCode`, and `sanitizeErrorMessage` behave correctly for all known safe and unsafe patterns.
+2. **Integration tests** (`tests/errors.test.ts`) — fire HTTP requests at the running application and assert that no response body contains forbidden patterns, and that the envelope shape and machine codes are stable.
 3. **Existing handler tests** — updated to assert that stack traces are never present and that 500 responses always use safe generic messages.
 
 ## Security Notes

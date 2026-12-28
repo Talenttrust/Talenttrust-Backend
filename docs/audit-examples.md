@@ -918,5 +918,5 @@ jq -r '[.id, .timestamp, .action, .severity, .actor] | @csv' audit-export.ndjson
 ## See Also
 
 - [Audit API Contract](./audit.md) — Complete endpoint documentation
-- [Authentication & Authorization](../src/middleware/authorization.ts) — JWT validation and role-based access control
-- [Rate Limiting Configuration](../src/config/rateLimit.ts) — Rate limit tiers and thresholds
+- [Authentication & Authorization](../src/auth/middleware.ts) — JWT validation and role-based access control
+- [Rate Limiting Configuration](../src/rateLimit.ts) — Rate limit tiers and thresholds

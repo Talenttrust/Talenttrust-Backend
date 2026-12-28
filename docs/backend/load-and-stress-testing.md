@@ -18,14 +18,14 @@ Baseline performance tests for critical API endpoints validating against officia
 npm run test:unit
 
 # Load tests
-npx jest src/tests/load --testPathIgnorePatterns=""
+npx jest tests/ --testPathIgnorePatterns=""
 
 # Stress tests  
-npx jest src/tests/stress --testPathIgnorePatterns=""
+npx jest tests/ --testPathIgnorePatterns=""
 ```
 
 ## Latency Envelopes & SLO Validation
-All tests validate against canonical SLO definitions from `src/operations/service-objectives.ts`
+All tests validate against canonical SLO definitions from `src/config.ts`
 
 ### `/api/v1/contracts` Latency Envelope
 | Metric | Target | Baseline Observed |

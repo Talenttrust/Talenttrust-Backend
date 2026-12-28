@@ -48,16 +48,16 @@ The disputes subsystem is implemented across several layers rather than as a ded
 
 | Component | Path | Role |
 |-----------|------|------|
-| Disputes routes | `src/routes/disputes.routes.ts` | RBAC-protected stub API for CRUD operations (returns mock data) |
-| Contracts controller | `src/controllers/contracts.controller.ts` | Handles contract PATCH requests for status transitions |
-| Contracts service | `src/services/contracts.service.ts` | Business logic for contract updates with OCC version enforcement |
-| Contracts repository | `src/repositories/contractRepository.ts` | SQLite persistence with atomic version-gated updates |
-| Escrow hooks | `src/hooks/escrow.hooks.ts` | Dispatches `DISPUTE_RAISED` notifications to email and web channels |
-| Notification service | `src/services/notification.service.ts` | Delivers notifications via SMTP and WebSocket/push |
-| Rate limiter | `src/middleware/rateLimiter.ts` + `src/config/rateLimit.ts` | Per-client sliding-window rate limiting (disputes tier) |
-| Event ingestion | `src/events/eventIngestionService.ts` | Idempotent processing of `dispute:initiated` and `dispute:resolved` events |
-| Audit middleware | `src/audit/middleware.ts` | Writes `PAYMENT_DISPUTED` entries to tamper-evident audit log |
-| Authorization | `src/middleware/authorization.ts` | Role-based access control (RBAC) enforcement |
+| Disputes routes | `src/app.ts` | RBAC-protected stub API for CRUD operations (returns mock data) |
+| Contracts controller | `src/routes/contracts.ts` | Handles contract PATCH requests for status transitions |
+| Contracts service | `src/store/contracts.ts` | Business logic for contract updates with OCC version enforcement |
+| Contracts repository | `src/store/contracts.ts` | SQLite persistence with atomic version-gated updates |
+| Escrow hooks | `src/events.ts` | Dispatches `DISPUTE_RAISED` notifications to email and web channels |
+| Notification service | `src/webhooks.ts` | Delivers notifications via SMTP and WebSocket/push |
+| Rate limiter | `src/rateLimit.ts` + `src/rateLimit.ts` | Per-client sliding-window rate limiting (disputes tier) |
+| Event ingestion | `src/indexer/indexer.ts` | Idempotent processing of `dispute:initiated` and `dispute:resolved` events |
+| Audit middleware | `src/audit.ts` | Writes `PAYMENT_DISPUTED` entries to tamper-evident audit log |
+| Authorization | `src/auth/middleware.ts` | Role-based access control (RBAC) enforcement |
 
 ### Data Flow — Initiate Dispute
 
@@ -109,14 +109,14 @@ All disputes-related configuration is managed through environment variables vali
 
 | Environment Variable | Required | Default | Description | Valid Values | Defined In |
 |---------------------|----------|---------|-------------|--------------|------------|
-| `RL_DISPUTES_MAX` | No | `300` | Maximum requests per client per window (disputes tier) | Positive integer ≥ 1 | `src/config/rateLimit.ts` |
-| `RL_DISPUTES_WINDOW_MS` | No | `60000` | Rate-limit sliding window duration in milliseconds | Positive integer ≥ 0 | `src/config/rateLimit.ts` |
-| `RL_DISPUTES_ABUSE_THRESHOLD` | No | `5` | Number of violations before hard-block triggers | Positive integer ≥ 1 | `src/config/rateLimit.ts` |
-| `RL_DISPUTES_BLOCK_WINDOW_MS` | No | `300000` | Violation observation window (5 minutes) | Positive integer ≥ 0 | `src/config/rateLimit.ts` |
-| `RL_DISPUTES_BLOCK_DURATION_MS` | No | `600000` | Initial block duration (10 minutes) | Positive integer ≥ 0 | `src/config/rateLimit.ts` |
-| `RL_DISPUTES_MAX_BLOCK_MS` | No | `86400000` | Maximum block duration (24 hours) | Positive integer ≥ 0 | `src/config/rateLimit.ts` |
-| `IDEMPOTENCY_TTL_MS` | No | `3600000` | Event deduplication key TTL (1 hour) | Positive integer ≥ 0 | `src/config/env.schema.ts` |
-| `JWT_SECRET` | **Yes** | — | HMAC-SHA256 signing key for JWT authentication | Min 8 characters | `src/config/env.schema.ts` |
+| `RL_DISPUTES_MAX` | No | `300` | Maximum requests per client per window (disputes tier) | Positive integer ≥ 1 | `src/rateLimit.ts` |
+| `RL_DISPUTES_WINDOW_MS` | No | `60000` | Rate-limit sliding window duration in milliseconds | Positive integer ≥ 0 | `src/rateLimit.ts` |
+| `RL_DISPUTES_ABUSE_THRESHOLD` | No | `5` | Number of violations before hard-block triggers | Positive integer ≥ 1 | `src/rateLimit.ts` |
+| `RL_DISPUTES_BLOCK_WINDOW_MS` | No | `300000` | Violation observation window (5 minutes) | Positive integer ≥ 0 | `src/rateLimit.ts` |
+| `RL_DISPUTES_BLOCK_DURATION_MS` | No | `600000` | Initial block duration (10 minutes) | Positive integer ≥ 0 | `src/rateLimit.ts` |
+| `RL_DISPUTES_MAX_BLOCK_MS` | No | `86400000` | Maximum block duration (24 hours) | Positive integer ≥ 0 | `src/rateLimit.ts` |
+| `IDEMPOTENCY_TTL_MS` | No | `3600000` | Event deduplication key TTL (1 hour) | Positive integer ≥ 0 | `src/config.ts` |
+| `JWT_SECRET` | **Yes** | — | HMAC-SHA256 signing key for JWT authentication | Min 8 characters | `src/config.ts` |
 
 **Rate Limit Tier Behavior:**  
 The `disputes` tier uses a **shared per-client bucket** across all routes under `/api/v1/disputes`. A client that exhausts the limit on `POST /` cannot immediately call `GET /` until the window resets. This prevents abuse while allowing legitimate batch operations at ~5 req/s (300/60).
@@ -173,7 +173,7 @@ Independent of the contract state machine above, each dispute *record*
 (`DisputesService`) moves through its own legal transitions. All status
 changes — single PATCH and batch — are validated through one centralized
 transition matrix (`DISPUTE_TRANSITION_MATRIX` in
-`src/services/disputes.service.ts`), so no route can enforce different
+`src/store/disputes.ts`), so no route can enforce different
 rules:
 
 | From | Legal Next States | Notes |
@@ -224,9 +224,9 @@ The client has sent more than `RL_DISPUTES_MAX` (default 300) requests within th
 3. If the client is abusive, check for hard-block via metric `rate_limit_blocked_total{tier="disputes"}`. Hard-block triggers after `RL_DISPUTES_ABUSE_THRESHOLD` (default 5) violations.
 
 **Source Files:**  
-- `src/middleware/rateLimiter.ts` — enforcement logic
-- `src/config/rateLimit.ts` — tier configuration
-- `src/lib/rateLimitStore.ts` — in-memory sliding-window store
+- `src/rateLimit.ts` — enforcement logic
+- `src/rateLimit.ts` — tier configuration
+- `src/rateLimit.ts` — in-memory sliding-window store
 
 ---
 
@@ -265,9 +265,9 @@ If conflicts are frequent (>1% of PATCH requests), investigate:
 - Check audit log for concurrent `CONTRACT_UPDATED` entries with the same `resourceId`
 
 **Source Files:**  
-- `src/services/contracts.service.ts` — OCC validation
-- `src/repositories/contractRepository.ts` — atomic `updateWithVersion` SQL
-- `src/errors/appError.ts` — `VersionConflictError` definition
+- `src/store/contracts.ts` — OCC validation
+- `src/store/contracts.ts` — atomic `updateWithVersion` SQL
+- `src/errors.ts` — `VersionConflictError` definition
 
 ---
 
@@ -297,8 +297,8 @@ The client attempted an invalid state transition (e.g., `draft → disputed`). T
 3. If the contract is already `disputed`, `completed`, or `cancelled`, the transition is not allowed (or requires admin intervention).
 
 **Source Files:**  
-- `src/services/contracts.service.ts` — state transition validation (implicit in update logic)
-- `src/repositories/contractRepository.ts` — database CHECK constraint validates status enum
+- `src/store/contracts.ts` — state transition validation (implicit in update logic)
+- `src/store/contracts.ts` — database CHECK constraint validates status enum
 
 ---
 
@@ -339,8 +339,8 @@ Contract transitions to `disputed` successfully (200 OK), but one or both notifi
    ```
 
 **Source Files:**  
-- `src/hooks/escrow.hooks.ts` — notification dispatch with `Promise.allSettled`
-- `src/services/notification.service.ts` — email and web delivery logic
+- `src/events.ts` — notification dispatch with `Promise.allSettled`
+- `src/webhooks.ts` — email and web delivery logic
 
 ---
 
@@ -370,8 +370,8 @@ The request is missing the `Authorization: Bearer <token>` header, the JWT is ex
 3. **Clock skew:** Check system clock synchronization via `ntpdate -q pool.ntp.org`. JWT `exp` validation is sensitive to time drift.
 
 **Source Files:**  
-- `src/middleware/authorization.ts` — `requireAuth` middleware
-- `src/auth/jwtConfig.ts` — JWT verification options with algorithm pinning
+- `src/auth/middleware.ts` — `requireAuth` middleware
+- `src/auth/jwt.ts` — JWT verification options with algorithm pinning
 
 ---
 
@@ -402,15 +402,15 @@ The authenticated user's role lacks the required permission, or an ownership che
    ```bash
    node -e "console.log(require('jsonwebtoken').decode('<token>'))"
    ```
-2. **Check RBAC matrix:** Confirm the action is permitted in `src/lib/authorization.ts` → `PERMISSION_MATRIX`.
+2. **Check RBAC matrix:** Confirm the action is permitted in `src/auth/scopes.ts` → `PERMISSION_MATRIX`.
 3. **Ownership check:** For `ownOnly` permissions, verify the resource belongs to the authenticated user. Query the database:
    ```bash
    sqlite3 talenttrust.db "SELECT client_id, freelancer_id FROM contracts WHERE id = '<contract-id>';"
    ```
 
 **Source Files:**  
-- `src/middleware/authorization.ts` — `requirePermission` with ownership resolution
-- `src/lib/authorization.ts` — `PERMISSION_MATRIX` and `isAuthorized` logic
+- `src/auth/middleware.ts` — `requirePermission` with ownership resolution
+- `src/auth/scopes.ts` — `PERMISSION_MATRIX` and `isAuthorized` logic
 
 ---
 
@@ -444,8 +444,8 @@ If the indexer is consistently replaying the same event, investigate:
 - Event source replay logic (e.g., blockchain event re-org)
 
 **Source Files:**  
-- `src/events/idempotency.ts` — deduplication key generation and TTL enforcement
-- `src/events/eventIngestionService.ts` — event processing with idempotency check
+- `src/indexer/indexer.ts` — deduplication key generation and TTL enforcement
+- `src/indexer/indexer.ts` — event processing with idempotency check
 
 ---
 
@@ -491,8 +491,8 @@ SQLite write failed due to:
 
 
 **Source Files:**  
-- `src/db/database.ts` — SQLite connection and error handling
-- `src/repositories/contractRepository.ts` — write operations
+- `src/persistence.ts` — SQLite connection and error handling
+- `src/store/contracts.ts` — write operations
 
 ---
 
@@ -927,8 +927,7 @@ sqlite3 talenttrust.db ".schema contracts"
 - **[docs/backend/authentication-authorization.md](./backend/authentication-authorization.md)** — RBAC role matrix and permission enforcement
 - **[docs/EVENT_INGESTION_IDEMPOTENCY.md](./EVENT_INGESTION_IDEMPOTENCY.md)** — Idempotency TTL, deduplication keys, and replay semantics
 - **[docs/backend/audit-log.md](./backend/audit-log.md)** — Audit trail architecture, tamper-evidence, and export API
-- **[docs/backend/notifications.md](./backend/notifications.md)** — Notification channel architecture and delivery guarantees
-- **[docs/email-notifications.md](./email-notifications.md)** — Email transport configuration and template rendering
+- **[docs/webhooks.md](./webhooks.md)** — Outbound webhook delivery and retry guarantees
 - **[docs/backend/error-handling.md](./backend/error-handling.md)** — Standard error envelope and status-code policy
 
 ### Source Code References
@@ -936,20 +935,20 @@ sqlite3 talenttrust.db ".schema contracts"
 
 | Component | File Path | Purpose |
 |-----------|-----------|---------|
-| Disputes routes | `src/routes/disputes.routes.ts` | RBAC-protected REST API (stub implementation) |
-| Contracts controller | `src/controllers/contracts.controller.ts` | HTTP handler for contract PATCH requests |
-| Contracts service | `src/services/contracts.service.ts` | Business logic with OCC enforcement |
-| Contracts repository | `src/repositories/contractRepository.ts` | SQLite persistence with atomic updates |
-| Escrow hooks | `src/hooks/escrow.hooks.ts` | State transition → notification dispatch |
-| Notification service | `src/services/notification.service.ts` | Multi-channel delivery (email + web) |
-| Event ingestion | `src/events/eventIngestionService.ts` | Idempotent smart-contract event processing |
-| Idempotency store | `src/db/idempotencyStore.ts` | TTL-based deduplication key storage |
-| Authorization middleware | `src/middleware/authorization.ts` | JWT validation and RBAC enforcement |
-| Rate limiter | `src/middleware/rateLimiter.ts` | Sliding-window per-client rate limiting |
-| Rate limit config | `src/config/rateLimit.ts` | Disputes tier configuration |
+| Disputes routes | `src/app.ts` | RBAC-protected REST API (stub implementation) |
+| Contracts controller | `src/routes/contracts.ts` | HTTP handler for contract PATCH requests |
+| Contracts service | `src/store/contracts.ts` | Business logic with OCC enforcement |
+| Contracts repository | `src/store/contracts.ts` | SQLite persistence with atomic updates |
+| Escrow hooks | `src/events.ts` | State transition → notification dispatch |
+| Notification service | `src/webhooks.ts` | Multi-channel delivery (email + web) |
+| Event ingestion | `src/indexer/indexer.ts` | Idempotent smart-contract event processing |
+| Idempotency store | `src/idempotency.ts` | TTL-based deduplication key storage |
+| Authorization middleware | `src/auth/middleware.ts` | JWT validation and RBAC enforcement |
+| Rate limiter | `src/rateLimit.ts` | Sliding-window per-client rate limiting |
+| Rate limit config | `src/rateLimit.ts` | Disputes tier configuration |
 | Logger | `src/logger.ts` | Structured JSON logging with PII redaction |
-| Database migrations | `src/db/migrations.ts` | Schema versioning (contracts table in migration v1) |
-| Audit middleware | `src/audit/middleware.ts` | Tamper-evident audit trail writer |
+| Database migrations | `src/persistence.ts` | Schema versioning (contracts table in migration v1) |
+| Audit middleware | `src/audit.ts` | Tamper-evident audit trail writer |
 
 ### Architecture Decision Records (ADRs)
 
@@ -966,13 +965,13 @@ This runbook must be updated whenever the disputes subsystem changes. Maintainer
 
 | Section | Update Trigger | Verification Method |
 |---------|----------------|---------------------|
-| Configuration Reference | New env var added or default changed | Verify against `src/config/rateLimit.ts`, `src/config/env.schema.ts` |
-| Dispute Lifecycle | New status added or transition rule changed | Verify against `src/db/migrations.ts` (CHECK constraint), `src/services/contracts.service.ts` |
+| Configuration Reference | New env var added or default changed | Verify against `src/rateLimit.ts`, `src/config.ts` |
+| Dispute Lifecycle | New status added or transition rule changed | Verify against `src/persistence.ts` (CHECK constraint), `src/store/contracts.ts` |
 | Common Failure Modes | New error code or failure path introduced | Review test suite, integration tests, and error handling code |
-| Alerts Reference | New metric added or alert threshold changed | Verify against `src/observability/metrics-service.ts`, Prometheus scrape config |
+| Alerts Reference | New metric added or alert threshold changed | Verify against `src/metrics.ts`, Prometheus scrape config |
 | Diagnostic Commands | Database schema changed | Verify queries against `sqlite3 talenttrust.db ".schema"` |
-| Recovery Procedures | New admin endpoint or operational tool added | Verify against `src/routes/admin.routes.ts` |
-| Security Notes | Auth model or RBAC rules changed | Verify against `src/lib/authorization.ts` → `PERMISSION_MATRIX` |
+| Recovery Procedures | New admin endpoint or operational tool added | Verify against `src/app.ts` |
+| Security Notes | Auth model or RBAC rules changed | Verify against `src/auth/scopes.ts` → `PERMISSION_MATRIX` |
 
 **Update checklist:**
 1. Read the relevant source files identified above.

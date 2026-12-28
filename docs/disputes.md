@@ -622,7 +622,7 @@ Log fields emitted on the `DISPUTE_RAISED` dispatch:
 }
 ```
 
-See [docs/backend/notifications.md](./backend/notifications.md) and [docs/email-notifications.md](./email-notifications.md) for full notification channel documentation.
+See [Webhooks](./webhooks.md) for outbound event delivery documentation.
 
 ---
 
@@ -638,7 +638,7 @@ Disputes support soft-delete so deletes are reversible within a retention window
 | Retention | `DISPUTES_SOFT_DELETE_RETENTION_DAYS` (default **30**) |
 | Purge | `runDisputesSoftDeletePurge()` hard-deletes soft-deleted rows past the window (maintenance / cron) |
 
-Sources: [`src/services/disputes.service.ts`](../src/services/disputes.service.ts), [`src/routes/disputes.routes.ts`](../src/routes/disputes.routes.ts), [`src/utils/softDelete.ts`](../src/utils/softDelete.ts)
+Sources: [`src/store/disputes.ts`](../src/store/disputes.ts), [`src/app.ts`](../src/app.ts), [`src/store/contracts.ts`](../src/store/contracts.ts)
 
 ---
 
@@ -649,4 +649,4 @@ Sources: [`src/services/disputes.service.ts`](../src/services/disputes.service.t
 - [Authentication & Authorization](./backend/authentication-authorization.md) — RBAC role matrix
 - [Event Ingestion Idempotency](./EVENT_INGESTION_IDEMPOTENCY.md) — deduplication TTL and replay semantics
 - [Error Handling](./backend/error-handling.md) — standard error envelope and status-code policy
-- [Backend Notifications](./backend/notifications.md) — notification channel architecture
+- [Webhooks](./webhooks.md) — outbound event delivery architecture
