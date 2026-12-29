@@ -18,9 +18,8 @@ import { PauseGuard } from './pauseGuard';
 import { HealthService, createSorobanRpcClient, DEFAULT_SNAPSHOT_FAILURE_THRESHOLD, type HealthRpcClient } from './health';
 import type { SnapshotController } from './persistence';
 import { TxRelay } from './tx';
-import { InMemoryEventStore } from './indexer/store';
+import { InMemoryEventStore, parseChainEventsQuery } from './indexer/store';
 import { EventIndexer } from './indexer/indexer';
-import { EVENT_TYPES } from './indexer/types';
 import {
   DEFAULT_WEBHOOK_HISTORY_LIMIT,
   isWebhookAdminTokenValid,
@@ -812,26 +811,7 @@ export function createApp(deps: AppDeps = {}) {
   // Indexed on-chain escrow events (see /api/cron/index-events).
   v1.get(
     '/chain/events',
-    wrap((req) => {
-      const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
-      const limitRaw = str(req.query.limit);
-      const limit = limitRaw === undefined ? undefined : Number(limitRaw);
-      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
-        throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
-      }
-      const typeRaw = req.query.type;
-      let type: string | undefined;
-      if (typeRaw !== undefined) {
-        if (typeof typeRaw !== 'string' || !EVENT_TYPES.includes(typeRaw as any)) {
-          throw new HttpError(400, 'invalid_type', `type must be one of: ${EVENT_TYPES.join(', ')}`);
-        }
-        type = typeRaw;
-      }
-      if (req.query.cursor !== undefined && typeof req.query.cursor !== 'string') {
-        throw new HttpError(400, 'invalid_cursor', 'cursor must be a string');
-      }
-      return eventStore.query({ escrowId: str(req.query.escrowId), type, limit, cursor: str(req.query.cursor) });
-    }),
+    wrap((req) => eventStore.query(parseChainEventsQuery(req.query as Record<string, unknown>))),
   );
   v1.get('/chain/indexer', wrap(() => eventIndexer.getState()));
   // Lets integrators check which scoped API key they are using.

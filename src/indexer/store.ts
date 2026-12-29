@@ -2,9 +2,79 @@
  * In-memory event store with bounded size, deduplication, and indexed queries.
  */
 
-import { EventStore, IndexedEvent, escrowIdOf, EVENT_TYPES, type EventStoreState } from './types';
+import { EventQueryFilter, EventStore, IndexedEvent, escrowIdOf, EVENT_TYPES, type EventStoreState } from './types';
 import { HttpError } from '../amount-error';
 import { config } from '../config';
+
+export const TX_HASH_REGEX = /^[0-9a-fA-F]{64}$/;
+
+function parseLedgerQueryParam(raw: unknown, name: 'fromLedger' | 'toLedger'): number | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw new HttpError(400, 'invalid_query', `${name} must be a non-negative integer`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new HttpError(400, 'invalid_query', `${name} must be a non-negative integer`);
+  }
+  return value;
+}
+
+export function parseChainEventsQuery(query: Record<string, unknown>): EventQueryFilter {
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+
+  const limitRaw = query.limit;
+  let limit: number | undefined;
+  if (limitRaw !== undefined) {
+    if (typeof limitRaw !== 'string') {
+      throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+    }
+    limit = Number(limitRaw);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new HttpError(400, 'invalid_limit', 'limit must be an integer between 1 and 100');
+    }
+  }
+
+  const typeRaw = query.type;
+  let type: string | undefined;
+  if (typeRaw !== undefined) {
+    if (typeof typeRaw !== 'string' || !EVENT_TYPES.includes(typeRaw as (typeof EVENT_TYPES)[number])) {
+      throw new HttpError(400, 'invalid_type', `type must be one of: ${EVENT_TYPES.join(', ')}`);
+    }
+    type = typeRaw;
+  }
+
+  if (query.cursor !== undefined && typeof query.cursor !== 'string') {
+    throw new HttpError(400, 'invalid_cursor', 'cursor must be a string');
+  }
+
+  const fromLedger = parseLedgerQueryParam(query.fromLedger, 'fromLedger');
+  const toLedger = parseLedgerQueryParam(query.toLedger, 'toLedger');
+  if (fromLedger !== undefined && toLedger !== undefined && fromLedger > toLedger) {
+    throw new HttpError(400, 'invalid_query', 'fromLedger must be less than or equal to toLedger');
+  }
+
+  const txHashRaw = query.txHash;
+  let txHash: string | undefined;
+  if (txHashRaw !== undefined) {
+    if (typeof txHashRaw !== 'string' || !TX_HASH_REGEX.test(txHashRaw)) {
+      throw new HttpError(400, 'invalid_query', 'txHash must be a 64-character hexadecimal string');
+    }
+    txHash = txHashRaw.toLowerCase();
+  }
+
+  return {
+    escrowId: str(query.escrowId),
+    type,
+    fromLedger,
+    toLedger,
+    txHash,
+    limit,
+    cursor: str(query.cursor),
+  };
+}
 
 export interface InMemoryEventStoreOptions {
   maxEvents?: number;
@@ -265,6 +335,34 @@ function binarySearch(arr: IndexedEvent[], target: IndexedEvent): number {
   return -1;
 }
 
+function lowerBoundLedger(arr: IndexedEvent[], minLedger: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid].ledger < minLedger) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+function upperBoundLedger(arr: IndexedEvent[], maxLedger: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid].ledger <= maxLedger) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo - 1;
+}
+
 export class InMemoryEventStore implements EventStore {
   private readonly maxEvents: number;
   private _evictedCount = 0;
@@ -273,6 +371,7 @@ export class InMemoryEventStore implements EventStore {
   private idToIndex = new Map<string, number>();
   private byEscrowId = new Map<string, IndexedEvent[]>();
   private byType = new Map<string, IndexedEvent[]>();
+  private byTxHash = new Map<string, IndexedEvent[]>();
 
   constructor(options?: InMemoryEventStoreOptions) {
     const max = options?.maxEvents ?? config.indexerMaxEvents;
@@ -337,6 +436,14 @@ export class InMemoryEventStore implements EventStore {
         this.byType.set(event.event.type, typeBucket);
       }
       insertSorted(typeBucket, event);
+
+      const txKey = event.txHash.toLowerCase();
+      let txBucket = this.byTxHash.get(txKey);
+      if (!txBucket) {
+        txBucket = [];
+        this.byTxHash.set(txKey, txBucket);
+      }
+      insertSorted(txBucket, event);
     }
 
     if (this.events.length > this.maxEvents) {
@@ -346,6 +453,7 @@ export class InMemoryEventStore implements EventStore {
       const evictedIds = new Set<string>();
       const affectedEscrowIds = new Set<string>();
       const affectedTypes = new Set<string>();
+      const affectedTxHashes = new Set<string>();
 
       for (const removed of evicted) {
         evictedIds.add(removed.id);
@@ -355,6 +463,7 @@ export class InMemoryEventStore implements EventStore {
           affectedEscrowIds.add(escrowId);
         }
         affectedTypes.add(removed.event.type);
+        affectedTxHashes.add(removed.txHash.toLowerCase());
       }
 
       for (const escrowId of affectedEscrowIds) {
@@ -381,6 +490,18 @@ export class InMemoryEventStore implements EventStore {
         }
       }
 
+      for (const txKey of affectedTxHashes) {
+        const bucket = this.byTxHash.get(txKey);
+        if (bucket) {
+          const remaining = bucket.filter((e) => !evictedIds.has(e.id));
+          if (remaining.length === 0) {
+            this.byTxHash.delete(txKey);
+          } else {
+            this.byTxHash.set(txKey, remaining);
+          }
+        }
+      }
+
       for (let i = 0; i < this.events.length; i++) {
         this.idToIndex.set(this.events[i].id, i);
       }
@@ -393,14 +514,25 @@ export class InMemoryEventStore implements EventStore {
     return newlyAdded;
   }
 
-  query(filter: {
-    escrowId?: string;
-    type?: string;
-    limit?: number;
-    cursor?: string;
-  }): { data: IndexedEvent[]; nextCursor?: string } {
-    if (filter.type !== undefined && !EVENT_TYPES.includes(filter.type as any)) {
+  query(filter: EventQueryFilter): { data: IndexedEvent[]; nextCursor?: string } {
+    if (filter.type !== undefined && !EVENT_TYPES.includes(filter.type as (typeof EVENT_TYPES)[number])) {
       throw new HttpError(400, 'invalid_type', `type must be one of: ${EVENT_TYPES.join(', ')}`);
+    }
+    if (filter.fromLedger !== undefined && (!Number.isSafeInteger(filter.fromLedger) || filter.fromLedger < 0)) {
+      throw new HttpError(400, 'invalid_query', 'fromLedger must be a non-negative integer');
+    }
+    if (filter.toLedger !== undefined && (!Number.isSafeInteger(filter.toLedger) || filter.toLedger < 0)) {
+      throw new HttpError(400, 'invalid_query', 'toLedger must be a non-negative integer');
+    }
+    if (filter.fromLedger !== undefined && filter.toLedger !== undefined && filter.fromLedger > filter.toLedger) {
+      throw new HttpError(400, 'invalid_query', 'fromLedger must be less than or equal to toLedger');
+    }
+    let normalizedTxHash: string | undefined;
+    if (filter.txHash !== undefined) {
+      if (typeof filter.txHash !== 'string' || !TX_HASH_REGEX.test(filter.txHash)) {
+        throw new HttpError(400, 'invalid_query', 'txHash must be a 64-character hexadecimal string');
+      }
+      normalizedTxHash = filter.txHash.toLowerCase();
     }
 
     const limit = filter.limit ?? 50;
@@ -408,29 +540,39 @@ export class InMemoryEventStore implements EventStore {
       return { data: [], nextCursor: undefined };
     }
 
-    let source: IndexedEvent[];
-    let checkEscrowId = false;
-    let checkType = false;
-
-    if (filter.escrowId && filter.type) {
-      const escrowBucket = this.byEscrowId.get(filter.escrowId) ?? [];
-      const typeBucket = this.byType.get(filter.type) ?? [];
-      if (escrowBucket.length <= typeBucket.length) {
-        source = escrowBucket;
-        checkType = true;
-      } else {
-        source = typeBucket;
-        checkEscrowId = true;
-      }
-    } else if (filter.escrowId) {
-      source = this.byEscrowId.get(filter.escrowId) ?? [];
-    } else if (filter.type) {
-      source = this.byType.get(filter.type) ?? [];
-    } else {
-      source = this.events;
+    const candidates: Array<{ kind: 'txHash' | 'escrowId' | 'type'; bucket: IndexedEvent[] }> = [];
+    if (normalizedTxHash !== undefined) {
+      candidates.push({ kind: 'txHash', bucket: this.byTxHash.get(normalizedTxHash) ?? [] });
+    }
+    if (filter.escrowId) {
+      candidates.push({ kind: 'escrowId', bucket: this.byEscrowId.get(filter.escrowId) ?? [] });
+    }
+    if (filter.type) {
+      candidates.push({ kind: 'type', bucket: this.byType.get(filter.type) ?? [] });
     }
 
-    let startIdx = source.length - 1;
+    let source: IndexedEvent[];
+    let chosenKind: 'txHash' | 'escrowId' | 'type' | null = null;
+    if (candidates.length === 0) {
+      source = this.events;
+    } else {
+      let best = candidates[0];
+      for (let i = 1; i < candidates.length; i++) {
+        if (candidates[i].bucket.length < best.bucket.length) {
+          best = candidates[i];
+        }
+      }
+      source = best.bucket;
+      chosenKind = best.kind;
+    }
+
+    const checkTxHash = normalizedTxHash !== undefined && chosenKind !== 'txHash';
+    const checkEscrowId = Boolean(filter.escrowId) && chosenKind !== 'escrowId';
+    const checkType = Boolean(filter.type) && chosenKind !== 'type';
+
+    const minIdx = filter.fromLedger !== undefined ? lowerBoundLedger(source, filter.fromLedger) : 0;
+    const maxIdx = filter.toLedger !== undefined ? upperBoundLedger(source, filter.toLedger) : source.length - 1;
+    let startIdx = maxIdx;
 
     if (filter.cursor !== undefined) {
       const globalPos = this.idToIndex.get(filter.cursor);
@@ -438,16 +580,20 @@ export class InMemoryEventStore implements EventStore {
         throw new HttpError(400, 'invalid_cursor', 'cursor not found in filtered set');
       }
 
+      const cursorEvent = this.events[globalPos];
+      const matchesFilter =
+        (!filter.escrowId || escrowIdOf(cursorEvent.event) === filter.escrowId) &&
+        (!filter.type || cursorEvent.event.type === filter.type) &&
+        (normalizedTxHash === undefined || cursorEvent.txHash.toLowerCase() === normalizedTxHash) &&
+        (filter.fromLedger === undefined || cursorEvent.ledger >= filter.fromLedger) &&
+        (filter.toLedger === undefined || cursorEvent.ledger <= filter.toLedger);
+      if (!matchesFilter) {
+        throw new HttpError(400, 'invalid_cursor', 'cursor not found in filtered set');
+      }
+
       if (source === this.events) {
         startIdx = globalPos - 1;
       } else {
-        const cursorEvent = this.events[globalPos];
-        const matchesFilter =
-          (!filter.escrowId || escrowIdOf(cursorEvent.event) === filter.escrowId) &&
-          (!filter.type || cursorEvent.event.type === filter.type);
-        if (!matchesFilter) {
-          throw new HttpError(400, 'invalid_cursor', 'cursor not found in filtered set');
-        }
         const pos = binarySearch(source, cursorEvent);
         if (pos === -1) {
           throw new HttpError(400, 'invalid_cursor', 'cursor not found in filtered set');
@@ -457,12 +603,15 @@ export class InMemoryEventStore implements EventStore {
     }
 
     const data: IndexedEvent[] = [];
-    for (let i = startIdx; i >= 0 && data.length < limit; i--) {
+    for (let i = startIdx; i >= minIdx && data.length < limit; i--) {
       const item = source[i];
       if (checkEscrowId && escrowIdOf(item.event) !== filter.escrowId) {
         continue;
       }
       if (checkType && item.event.type !== filter.type) {
+        continue;
+      }
+      if (checkTxHash && item.txHash.toLowerCase() !== normalizedTxHash) {
         continue;
       }
       data.push(item);
@@ -533,8 +682,8 @@ export class InMemoryEventStore implements EventStore {
       events.push(event);
     }
     events.sort(compareEvents);
-    if (events.length > MAX_EVENTS) {
-      events.splice(0, events.length - MAX_EVENTS);
+    if (events.length > this.maxEvents) {
+      events.splice(0, events.length - this.maxEvents);
     }
 
     this.cursor = rawCursor;
@@ -542,6 +691,7 @@ export class InMemoryEventStore implements EventStore {
     this.idToIndex = new Map();
     this.byEscrowId = new Map();
     this.byType = new Map();
+    this.byTxHash = new Map();
 
     for (let i = 0; i < events.length; i++) {
       const event = events[i];
@@ -562,6 +712,14 @@ export class InMemoryEventStore implements EventStore {
         typeBucket.push(event);
       } else {
         this.byType.set(event.event.type, [event]);
+      }
+
+      const txKey = event.txHash.toLowerCase();
+      const txBucket = this.byTxHash.get(txKey);
+      if (txBucket) {
+        txBucket.push(event);
+      } else {
+        this.byTxHash.set(txKey, [event]);
       }
     }
   }

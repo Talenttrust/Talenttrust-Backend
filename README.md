@@ -33,7 +33,7 @@ When the escrow contract is paused on-chain (`is_paused`, cached for `PAUSE_CHEC
 | GET | `/api/v1/chain` | Deployment info, pause state (`paused`, `pauseSource`) and live on-chain status (`onChain`: `version`, `paused`, `contractCount`, `admin`, `latestLedger`); `?refresh=true` bypasses the 15s cache (rate-limited to once per 5s) |
 | GET | `/api/v1/chain/contracts/:chainId` | Read an escrow contract directly from Soroban (`source: "chain"`, amounts as exact decimal strings) |
 | GET | `/api/v1/chain/reputation/:address` | Read a freelancer's reputation directly from Soroban |
-| GET | `/api/v1/chain/events` | Indexed contract events (`?escrowId=`, `?type=`, `?limit=`, `?cursor=`), newest first |
+| GET | `/api/v1/chain/events` | Indexed contract events (`?escrowId=`, `?type=`, `?fromLedger=`, `?toLedger=`, `?txHash=`, `?limit=`, `?cursor=`), newest first |
 | GET | `/api/v1/chain/indexer` | Event indexer status (cursor, last run, last error, lag) |
 | GET/POST | `/api/cron/index-events` | Index a batch of contract events (`Authorization: Bearer $CRON_SECRET`) |
 | GET | `/api/v1/parties/:address/statement.csv` | Downloadable RFC 4180 CSV statement for an address (`?from=&to=&role=client\|freelancer\|all&bom=true`; formula-injection safe) |

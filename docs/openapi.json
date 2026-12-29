@@ -4209,6 +4209,35 @@
             "description": "Filter by event type"
           },
           {
+            "name": "fromLedger",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Filter events from this ledger sequence number (inclusive)"
+          },
+          {
+            "name": "toLedger",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Filter events up to this ledger sequence number (inclusive, must be >= fromLedger)"
+          },
+          {
+            "name": "txHash",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{64}$",
+              "minLength": 64,
+              "maxLength": 64
+            },
+            "description": "Filter events emitted by a transaction hash (64 hex characters)"
+          },
+          {
             "name": "limit",
             "in": "query",
             "schema": {
@@ -4250,7 +4279,7 @@
             }
           },
           "400": {
-            "description": "invalid_limit, invalid_type or invalid_cursor",
+            "description": "invalid_limit, invalid_type, invalid_query or invalid_cursor",
             "content": {
               "application/json": {
                 "schema": {
