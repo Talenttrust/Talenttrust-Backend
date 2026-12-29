@@ -236,6 +236,213 @@ describe('Events API', () => {
     expect(response.body.error).toBe('invalid_type');
   });
 
+  it('filters by fromLedger and toLedger inclusively, newest first', async () => {
+    const eventStore = new InMemoryEventStore();
+    const indexer = new EventIndexer(eventStore);
+    const app = createApp({ eventStore, eventIndexer: indexer });
+
+    for (let i = 0; i < 6; i++) {
+      eventStore.append([
+        {
+          id: `event-${i}`,
+          ledger: 100 + i * 10,
+          ledgerClosedAt: '2024-01-01T00:00:00Z',
+          txHash: String(i).repeat(64),
+          event: {
+            type: 'Created',
+            data: {
+              escrowId: '1',
+              client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+              freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+              total: '100',
+            },
+          },
+        },
+      ]);
+    }
+
+    const ranged = await request(app).get('/api/v1/chain/events?fromLedger=110&toLedger=130');
+    expect(ranged.status).toBe(200);
+    expect(ranged.body.data.map((e: any) => e.id)).toEqual(['event-3', 'event-2', 'event-1']);
+
+    const exact = await request(app).get('/api/v1/chain/events?fromLedger=120&toLedger=120');
+    expect(exact.status).toBe(200);
+    expect(exact.body.data.map((e: any) => e.id)).toEqual(['event-2']);
+
+    const fromOnly = await request(app).get('/api/v1/chain/events?fromLedger=140');
+    expect(fromOnly.status).toBe(200);
+    expect(fromOnly.body.data.map((e: any) => e.id)).toEqual(['event-5', 'event-4']);
+
+    const toOnly = await request(app).get('/api/v1/chain/events?toLedger=110');
+    expect(toOnly.status).toBe(200);
+    expect(toOnly.body.data.map((e: any) => e.id)).toEqual(['event-1', 'event-0']);
+  });
+
+  it('filters by txHash and accepts uppercase hex', async () => {
+    const eventStore = new InMemoryEventStore();
+    const indexer = new EventIndexer(eventStore);
+    const app = createApp({ eventStore, eventIndexer: indexer });
+
+    const txA = 'a'.repeat(64);
+    const txB = 'b'.repeat(64);
+
+    eventStore.append([
+      {
+        id: 'event-1',
+        ledger: 100,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: txA,
+        event: {
+          type: 'Created',
+          data: {
+            escrowId: '1',
+            client: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            freelancer: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJTSHX',
+            total: '100',
+          },
+        },
+      },
+      {
+        id: 'event-2',
+        ledger: 100,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: txA,
+        event: {
+          type: 'Deposit',
+          data: {
+            escrowId: '1',
+            amount: '50',
+          },
+        },
+      },
+      {
+        id: 'event-3',
+        ledger: 101,
+        ledgerClosedAt: '2024-01-01T00:01:00Z',
+        txHash: txB,
+        event: {
+          type: 'Deposit',
+          data: {
+            escrowId: '2',
+            amount: '75',
+          },
+        },
+      },
+    ]);
+
+    const resLower = await request(app).get(`/api/v1/chain/events?txHash=${txA}`);
+    expect(resLower.status).toBe(200);
+    expect(resLower.body.data.map((e: any) => e.id)).toEqual(['event-2', 'event-1']);
+
+    const resUpper = await request(app).get(`/api/v1/chain/events?txHash=${txA.toUpperCase()}`);
+    expect(resUpper.status).toBe(200);
+    expect(resUpper.body.data.map((e: any) => e.id)).toEqual(['event-2', 'event-1']);
+  });
+
+  it('combines fromLedger, toLedger, txHash, escrowId, type and cursor pagination', async () => {
+    const eventStore = new InMemoryEventStore();
+    const indexer = new EventIndexer(eventStore);
+    const app = createApp({ eventStore, eventIndexer: indexer });
+
+    const txA = 'c'.repeat(64);
+    const txB = 'd'.repeat(64);
+
+    eventStore.append([
+      {
+        id: 'event-1',
+        ledger: 100,
+        ledgerClosedAt: '2024-01-01T00:00:00Z',
+        txHash: txA,
+        event: { type: 'Deposit', data: { escrowId: '1', amount: '10' } },
+      },
+      {
+        id: 'event-2',
+        ledger: 105,
+        ledgerClosedAt: '2024-01-01T00:01:00Z',
+        txHash: txA,
+        event: { type: 'Deposit', data: { escrowId: '1', amount: '20' } },
+      },
+      {
+        id: 'event-3',
+        ledger: 110,
+        ledgerClosedAt: '2024-01-01T00:02:00Z',
+        txHash: txB,
+        event: { type: 'Deposit', data: { escrowId: '1', amount: '30' } },
+      },
+      {
+        id: 'event-4',
+        ledger: 115,
+        ledgerClosedAt: '2024-01-01T00:03:00Z',
+        txHash: txA,
+        event: { type: 'Deposit', data: { escrowId: '1', amount: '40' } },
+      },
+      {
+        id: 'event-5',
+        ledger: 120,
+        ledgerClosedAt: '2024-01-01T00:04:00Z',
+        txHash: txA,
+        event: { type: 'Deposit', data: { escrowId: '2', amount: '50' } },
+      },
+    ]);
+
+    const page1 = await request(app).get(
+      `/api/v1/chain/events?escrowId=1&type=Deposit&fromLedger=105&toLedger=115&limit=2`,
+    );
+    expect(page1.status).toBe(200);
+    expect(page1.body.data.map((e: any) => e.id)).toEqual(['event-4', 'event-3']);
+
+    const page2 = await request(app).get(
+      `/api/v1/chain/events?escrowId=1&type=Deposit&fromLedger=105&toLedger=115&limit=2&cursor=${page1.body.nextCursor}`,
+    );
+    expect(page2.status).toBe(200);
+    expect(page2.body.data.map((e: any) => e.id)).toEqual(['event-2']);
+
+    // Cursor outside the ledger range returns 400 invalid_cursor
+    const badCursorRange = await request(app).get(
+      `/api/v1/chain/events?fromLedger=105&toLedger=115&cursor=event-1`,
+    );
+    expect(badCursorRange.status).toBe(400);
+    expect(badCursorRange.body.error).toBe('invalid_cursor');
+
+    // Cursor for a different txHash returns 400 invalid_cursor
+    const badCursorTx = await request(app).get(
+      `/api/v1/chain/events?txHash=${txA}&cursor=event-3`,
+    );
+    expect(badCursorTx.status).toBe(400);
+    expect(badCursorTx.body.error).toBe('invalid_cursor');
+  });
+
+  it('returns 400 invalid_query for malformed ledger range or txHash parameters', async () => {
+    const eventStore = new InMemoryEventStore();
+    const indexer = new EventIndexer(eventStore);
+    const app = createApp({ eventStore, eventIndexer: indexer });
+
+    const cases = [
+      'fromLedger=',
+      'fromLedger=-1',
+      'fromLedger=1.5',
+      'fromLedger=abc',
+      'fromLedger=10&fromLedger=20',
+      'toLedger=',
+      'toLedger=-2',
+      'toLedger=3.14',
+      'toLedger=xyz',
+      'fromLedger=200&toLedger=100',
+      'txHash=',
+      'txHash=abcd',
+      `txHash=${'a'.repeat(63)}`,
+      `txHash=${'a'.repeat(65)}`,
+      `txHash=${'z'.repeat(64)}`,
+      `txHash=${'a'.repeat(64)}&txHash=${'b'.repeat(64)}`,
+    ];
+
+    for (const qs of cases) {
+      const response = await request(app).get(`/api/v1/chain/events?${qs}`);
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe('invalid_query');
+    }
+  });
+
   it('returns indexer status', async () => {
     const eventStore = new InMemoryEventStore();
     const indexer = new EventIndexer(eventStore);

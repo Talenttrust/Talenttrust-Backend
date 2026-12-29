@@ -6,7 +6,7 @@ import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { EventIndexer } from '../src/indexer/indexer';
-import { InMemoryEventStore } from '../src/indexer/store';
+import { InMemoryEventStore, parseChainEventsQuery } from '../src/indexer/store';
 import { IndexedEvent, escrowIdOf } from '../src/indexer/types';
 import { HttpError } from '../src/amount-error';
 import { parseNonNegativeInt } from '../src/config';
@@ -1242,6 +1242,224 @@ describe('InMemoryEventStore', () => {
       expect(err.code).toBe('invalid_type');
     }
   });
+
+  it('filters by fromLedger and toLedger inclusively, newest first, using binary search bounds', () => {
+    const store = new InMemoryEventStore();
+    store.append([
+      makeEvent('e-1', 100, 'Created', 'esc-1'),
+      makeEvent('e-2', 105, 'Deposit', 'esc-1'),
+      makeEvent('e-3', 105, 'Created', 'esc-2'),
+      makeEvent('e-4', 110, 'Deposit', 'esc-2'),
+      makeEvent('e-5', 120, 'Paused'),
+    ]);
+
+    expect(store.query({ fromLedger: 105, toLedger: 110 }).data.map((e) => e.id)).toEqual([
+      'e-4',
+      'e-3',
+      'e-2',
+    ]);
+    expect(store.query({ fromLedger: 105, toLedger: 105 }).data.map((e) => e.id)).toEqual([
+      'e-3',
+      'e-2',
+    ]);
+    expect(store.query({ fromLedger: 110 }).data.map((e) => e.id)).toEqual(['e-5', 'e-4']);
+    expect(store.query({ toLedger: 105 }).data.map((e) => e.id)).toEqual(['e-3', 'e-2', 'e-1']);
+    expect(store.query({ fromLedger: 200, toLedger: 300 }).data).toEqual([]);
+    expect(store.query({ fromLedger: 0, toLedger: 50 }).data).toEqual([]);
+  });
+
+  it('filters by txHash using the txHash index and normalizes case', () => {
+    const txA = 'a'.repeat(64);
+    const txB = 'b'.repeat(64);
+    const txMissing = 'f'.repeat(64);
+    const store = new InMemoryEventStore();
+    store.append([
+      { ...makeEvent('e-1', 100, 'Created', 'esc-1'), txHash: txA },
+      { ...makeEvent('e-2', 100, 'Deposit', 'esc-1'), txHash: txA.toUpperCase() },
+      { ...makeEvent('e-3', 101, 'Created', 'esc-2'), txHash: txB },
+    ]);
+
+    expect(store.query({ txHash: txA }).data.map((e) => e.id)).toEqual(['e-2', 'e-1']);
+    expect(store.query({ txHash: txA.toUpperCase() }).data.map((e) => e.id)).toEqual(['e-2', 'e-1']);
+    expect(store.query({ txHash: txB }).data.map((e) => e.id)).toEqual(['e-3']);
+    expect(store.query({ txHash: txMissing }).data).toEqual([]);
+  });
+
+  it('combines fromLedger, toLedger, txHash, escrowId, type and cursor pagination', () => {
+    const txA = '1'.repeat(64);
+    const txB = '2'.repeat(64);
+    const store = new InMemoryEventStore();
+    store.append([
+      { ...makeEvent('e-1', 10, 'Created', 'esc-1'), txHash: txA },
+      { ...makeEvent('e-2', 20, 'Deposit', 'esc-1'), txHash: txA },
+      { ...makeEvent('e-3', 25, 'Deposit', 'esc-2'), txHash: txB },
+      { ...makeEvent('e-4', 30, 'Deposit', 'esc-1'), txHash: txA },
+      { ...makeEvent('e-5', 40, 'Deposit', 'esc-1'), txHash: txB },
+      { ...makeEvent('e-6', 50, 'Created', 'esc-1'), txHash: txA },
+    ]);
+
+    const p1 = store.query({
+      escrowId: 'esc-1',
+      type: 'Deposit',
+      fromLedger: 15,
+      toLedger: 45,
+      limit: 2,
+    });
+    expect(p1.data.map((e) => e.id)).toEqual(['e-5', 'e-4']);
+    expect(p1.nextCursor).toBe('e-4');
+
+    const p2 = store.query({
+      escrowId: 'esc-1',
+      type: 'Deposit',
+      fromLedger: 15,
+      toLedger: 45,
+      limit: 2,
+      cursor: p1.nextCursor,
+    });
+    expect(p2.data.map((e) => e.id)).toEqual(['e-2']);
+    expect(p2.nextCursor).toBe('e-2');
+
+    const p3 = store.query({
+      escrowId: 'esc-1',
+      type: 'Deposit',
+      fromLedger: 15,
+      toLedger: 45,
+      limit: 2,
+      cursor: p2.nextCursor,
+    });
+    expect(p3.data).toEqual([]);
+    expect(p3.nextCursor).toBeUndefined();
+
+    // Combine txHash with ledger range and type
+    expect(
+      store.query({ txHash: txA, type: 'Deposit', fromLedger: 20, toLedger: 30 }).data.map((e) => e.id),
+    ).toEqual(['e-4', 'e-2']);
+
+    // Cursor outside ledger range throws 400 invalid_cursor
+    try {
+      store.query({ fromLedger: 20, toLedger: 35, cursor: 'e-1' });
+      fail('expected HttpError');
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(HttpError);
+      expect(err.status).toBe(400);
+      expect(err.code).toBe('invalid_cursor');
+    }
+
+    // Cursor belonging to another txHash throws 400 invalid_cursor
+    try {
+      store.query({ txHash: txA, cursor: 'e-3' });
+      fail('expected HttpError');
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(HttpError);
+      expect(err.status).toBe(400);
+      expect(err.code).toBe('invalid_cursor');
+    }
+  });
+
+  it('evicts old txHash entries and restores txHash index on importState', () => {
+    const txOld = 'a'.repeat(64);
+    const txNew = 'b'.repeat(64);
+    const store = new InMemoryEventStore({ maxEvents: 2 });
+    store.append([
+      { ...makeEvent('e-1', 10, 'Created', 'esc-1'), txHash: txOld },
+      { ...makeEvent('e-2', 20, 'Deposit', 'esc-1'), txHash: txNew },
+      { ...makeEvent('e-3', 30, 'Deposit', 'esc-1'), txHash: txNew },
+    ]);
+
+    expect(store.query({ txHash: txOld }).data).toEqual([]);
+    expect(store.query({ txHash: txNew }).data.map((e) => e.id)).toEqual(['e-3', 'e-2']);
+
+    const snapshot = JSON.parse(JSON.stringify(store.exportState()));
+    const restored = new InMemoryEventStore({ maxEvents: 2 });
+    restored.importState(snapshot);
+    expect(restored.query({ txHash: txNew }).data.map((e) => e.id)).toEqual(['e-3', 'e-2']);
+  });
+
+  it('rejects malformed fromLedger, toLedger, inverted ranges, and invalid txHash with 400 invalid_query', () => {
+    const store = new InMemoryEventStore();
+
+    const badFilters = [
+      { fromLedger: -1 },
+      { fromLedger: 1.5 },
+      { fromLedger: Number.NaN },
+      { toLedger: -10 },
+      { toLedger: 2.5 },
+      { fromLedger: 20, toLedger: 10 },
+      { txHash: 'short' },
+      { txHash: 'z'.repeat(64) },
+      { txHash: 'a'.repeat(63) },
+      { txHash: 'a'.repeat(65) },
+    ];
+
+    for (const filter of badFilters) {
+      try {
+        store.query(filter);
+        fail(`expected HttpError for ${JSON.stringify(filter)}`);
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(HttpError);
+        expect(err.status).toBe(400);
+        expect(err.code).toBe('invalid_query');
+      }
+    }
+  });
+});
+
+describe('parseChainEventsQuery', () => {
+  it('parses valid query parameters and normalizes txHash to lowercase', () => {
+    const upperHash = 'A'.repeat(64);
+    expect(
+      parseChainEventsQuery({
+        escrowId: '42',
+        type: 'Deposit',
+        fromLedger: '100',
+        toLedger: '200',
+        txHash: upperHash,
+        limit: '25',
+        cursor: 'ev-9',
+      }),
+    ).toEqual({
+      escrowId: '42',
+      type: 'Deposit',
+      fromLedger: 100,
+      toLedger: 200,
+      txHash: 'a'.repeat(64),
+      limit: 25,
+      cursor: 'ev-9',
+    });
+  });
+
+  it('rejects malformed fromLedger, toLedger, inverted range, and txHash with 400 invalid_query', () => {
+    const badQueries: Array<Record<string, unknown>> = [
+      { fromLedger: '' },
+      { fromLedger: '-1' },
+      { fromLedger: '12.5' },
+      { fromLedger: 'abc' },
+      { fromLedger: ['10', '20'] },
+      { fromLedger: '999999999999999999999' },
+      { toLedger: '' },
+      { toLedger: '-5' },
+      { toLedger: '1e3' },
+      { toLedger: ['10', '20'] },
+      { fromLedger: '200', toLedger: '100' },
+      { txHash: '' },
+      { txHash: 'abc' },
+      { txHash: 'g'.repeat(64) },
+      { txHash: 'a'.repeat(63) },
+      { txHash: 'a'.repeat(65) },
+      { txHash: ['a'.repeat(64), 'b'.repeat(64)] },
+    ];
+
+    for (const q of badQueries) {
+      try {
+        parseChainEventsQuery(q);
+        fail(`expected HttpError for ${JSON.stringify(q)}`);
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(HttpError);
+        expect(err.status).toBe(400);
+        expect(err.code).toBe('invalid_query');
+      }
+    }
+  });
 });
 
 describe('GET /chain/events validation', () => {
@@ -1307,6 +1525,25 @@ describe('GET /chain/events validation', () => {
     expect(resValidCursor.status).toBe(200);
     expect(resValidCursor.body.data).toHaveLength(1);
     expect(resValidCursor.body.data[0].id).toBe('ev-1');
+  });
+
+  it('rejects malformed fromLedger, toLedger, inverted range, and txHash with 400 invalid_query', async () => {
+    const store = new InMemoryEventStore();
+    const indexer = new EventIndexer(store);
+    const app = createApp({ eventStore: store, eventIndexer: indexer });
+
+    for (const qs of [
+      'fromLedger=-1',
+      'fromLedger=abc',
+      'toLedger=12.5',
+      'fromLedger=200&toLedger=100',
+      'txHash=not-a-hash',
+      `txHash=${'g'.repeat(64)}`,
+    ]) {
+      const res = await request(app).get(`/api/v1/chain/events?${qs}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_query');
+    }
   });
 });
 

@@ -116,17 +116,22 @@ export interface EventStoreState {
   events: IndexedEvent[];
 }
 
+export interface EventQueryFilter {
+  escrowId?: string;
+  type?: string;
+  fromLedger?: number;
+  toLedger?: number;
+  txHash?: string;
+  limit?: number;
+  cursor?: string;
+}
+
 export interface EventStore {
   getCursor(): string | null;
   setCursor(cursor: string): void;
   clearCursor(): void;
   append(events: IndexedEvent[]): IndexedEvent[];
-  query(filter: {
-    escrowId?: string;
-    type?: string;
-    limit?: number;
-    cursor?: string;
-  }): { data: IndexedEvent[]; nextCursor?: string };
+  query(filter: EventQueryFilter): { data: IndexedEvent[]; nextCursor?: string };
   exportState(): EventStoreState;
   importState(state: EventStoreState): void;
   /**
